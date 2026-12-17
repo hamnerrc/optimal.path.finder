@@ -4,7 +4,7 @@
 
 const CONFIG = {
     // Release number, as in index.html's ?v= (for the worker's scripts).
-    release: 15,
+    release: 16,
 
     map: {
         initialCenter: [20, 0],
@@ -132,7 +132,9 @@ const CONFIG = {
         // search is this settled (0..1, see SearchTracker.fraction): before
         // that the loop still changes a lot, and the downloads are wasted.
         prefetchSettled: 0.5,
-        passMinGain: 0.005
+        // (A third pass after a second one that gained under 1% found
+        // nothing in tests, and costs as much as the second.)
+        passMinGain: 0.01
     },
 
     // Road networks with more points than this aren't drawn in full (see

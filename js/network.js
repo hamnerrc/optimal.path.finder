@@ -8,9 +8,10 @@
 //
 //   nodes      Map<osmNodeId, { id, lat, lng }>
 //   edges      [{ id, from, to, distance, pts: [lat, lng, lat, lng, …],
-//                 wayId, highway, name, oneway, restricted, level }]
+//                 wayId, highway, service, name, oneway, restricted, level }]
 //              (see edgeCoords)
-//              (restricted: marked private or no entry on foot; level: a
+//              (service: a service road's kind, e.g. parking_aisle, or null;
+//              restricted: marked private or no entry on foot; level: a
 //              bridge or tunnel)
 //   stats      { intersections, segments, totalMiles, ways }
 //
@@ -91,11 +92,21 @@ function buildRoadNetwork(osmData, region) {
     // draw both carriageways of a divided road as the same line, and a
     // loop can't use a stretch twice (it only splits junctions off into
     // useless zero-area "bubbles").
-    const seen = new Set();
-    // (Ends, the points next to them and the number of points, from the
-    // lower-numbered end.)
-    const stretchKey = (a, next, prev, b, count) => a < b || (a === b && next <= prev)
-        ? `${a},${next},${b},${count}` : `${b},${prev},${a},${count}`;
+    // (By ends, the point next to the first and the number of points, from
+    // the lower-numbered end: ends as one number, the rest in a short list.)
+    const seen = new Map();
+    const firstTime = (a, next, prev, b, count) => {
+        const forward = a < b || (a === b && next <= prev);
+        const key = forward ? a * N + b : b * N + a, after = forward ? next : prev;
+        const list = seen.get(key);
+        if (list === undefined) {
+            seen.set(key, [after, count]);
+            return true;
+        }
+        for (let j = 0; j < list.length; j += 2) if (list[j] === after && list[j + 1] === count) return false;
+        list.push(after, count);
+        return true;
+    };
 
     for (const { way, pts } of runs) {
         const tags = way.tags || {};
@@ -110,13 +121,11 @@ function buildRoadNetwork(osmData, region) {
             distance += haversine(lats[pts[i - 1]], lngs[pts[i - 1]], lats[k], lngs[k]);
 
             if (kept[k]) {
-                const key = stretchKey(pts[start], pts[start + 1], pts[i - 1], k, i - start);
-                if (seen.has(key)) {
+                if (!firstTime(pts[start], pts[start + 1], pts[i - 1], k, i - start)) {
                     start = i;
                     distance = 0;
                     continue;
                 }
-                seen.add(key);
                 // (One flat array: far less memory than a small array per
                 // point, or a typed array per edge.)
                 const coords = [];
@@ -129,6 +138,7 @@ function buildRoadNetwork(osmData, region) {
                     pts: coords,
                     wayId: way.id,
                     highway: tags.highway || (tags.railway ? "railway" : undefined),
+                    service: tags.highway === "service" && tags.service ? tags.service : null,
                     name: tags.name || null,
                     oneway: parseOneway(tags),
                     restricted,

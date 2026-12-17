@@ -4,6 +4,104 @@ Live site: https://hamnerrc.github.io/optimal.path.finder/ (updates on push)
 =============================================================================
 
 -----------------------------------------------------------------------------
+ROUND 14 (2026-12-16): NO PARKING-LOT DETOURS; FASTER, AND BETTER LOOPS
+-----------------------------------------------------------------------------
+Asked for: from play testing, loops dipped in and out of parking lots (and
+similar little side loops) to add a few hundred meters. Those roads may
+still be used, but a pointless detour on a run is a nuisance. Then a
+large-scale optimization: searches faster and loops better, both.
+
+Detours
+- Parking aisles and driveways now count as twice as long while searching
+  (the length, area and roundness shown are the real ones). They're still
+  used where that really helps, e.g. the only way through.
+- Every loop is cleaned before it's shown: a stretch of up to 800 m that is
+  at least 50 m and 1.5 times longer than another way between its ends (on
+  the same side of the loop) is replaced by that way, as long as that costs
+  at most 0.5% of the area (or roundness) and breaks no limit.
+- The real culprit, found along the way: where two roads run side by side
+  between the same two junctions (the two carriageways of a road, a
+  frontage road, a loop drive), one is left out of the map, as the sliver
+  between them is useless. It was always the second one found, sometimes
+  the main road, so loops had to go round the parking lot or the farm loop
+  drive instead. Now the longer one (or the aisle or drive) is left out.
+  This alone made many loops bigger (Plano +3.5%, London +4%).
+Over the 48 test searches below: stretches a runner would call a detour
+65 -> 9 (8.4 km of extra running -> 1.8 km), and parking aisles and
+driveways on the loops 8.9 km -> 0.5 km. The few detours left are each
+worth more than 0.5% of the area, or have no way round on the same side
+of the loop (see Q76).
+
+Speed
+- The search now stops after 16 + 4 per worker rounds without a real
+  improvement (was 40 + 4 per worker): most searches find their loop early
+  and spent most of their time confirming it. To make up for it, the block
+  polish reroutes a stretch every 10th move (was every 20th), which finds
+  most of what the polish gains, with half as many moves on all but the
+  biggest loops.
+- Preparing the road map for the search is 25-40% faster, and the sweep
+  and the polish's path searches are faster too (same results).
+- The terrain tiles for the climb now start downloading right after the
+  road tiles, when a pin, shape or place is set, instead of after "Find
+  loop" once the roads are in.
+- Big searches: a third corridor pass only runs if the second gained at
+  least 1% (was 0.5%). Denver's third pass found nothing and took about
+  30 s; no other test search came close to needing one.
+In Chrome on this laptop, nothing downloaded beforehand: Lawrence 5 mi
+(Find pressed 4 s after the pin) 3.3 s -> 1.4 s; the 6 mi Ames circle at
+90% 5.7 s -> 4.4 s, and rounder (0.633 -> 0.643).
+
+Results, old code vs new, roads already downloaded (node test harness,
+same laptop, one search at a time; area searches give the roundness):
+                                    before                  now
+  Overland Park KS, 3 mi           0.42 sq mi   1.8 s      0.42 sq mi   1.8 s
+  Overland Park KS, 5 mi           1.32 sq mi   2.5 s      1.31 sq mi   2.0 s
+  Plano TX, 6 mi                   2.13 sq mi   3.5 s      2.21 sq mi   3.5 s
+  Lawrence KS (south), 3 mi        0.48 sq mi   1.6 s      0.49 sq mi   2.1 s
+  Schaumburg IL, 8 mi              3.39 sq mi   4.9 s      3.35 sq mi   3.3 s
+  Tysons VA, 4 mi                  0.99 sq mi   2.0 s      0.99 sq mi   2.1 s
+  Lawrence, 5 mi start             1.46 sq mi   2.9 s      1.47 sq mi   2.3 s
+  Chicago Loop, 10 mi              6.40 sq mi  10.3 s      6.40 sq mi   9.0 s
+  Farm near Boone IA, 20 mi       19.57 sq mi   2.0 s     19.66 sq mi   1.5 s
+  Farm in W Kansas, 50 mi           150 sq mi   2.4 s       150 sq mi   1.6 s
+  Denver, 100 mi                    580 sq mi  18.2 s       596 sq mi  26.7 s
+  Boulder, 15 mi                  11.65 sq mi   7.5 s     11.53 sq mi   4.7 s
+  San Francisco, 8 mi              4.04 sq mi   7.6 s      4.04 sq mi   5.9 s
+  London, 6 mi                     2.27 sq mi   7.6 s      2.36 sq mi   5.3 s
+  Vermont hills, 12 mi             6.24 sq mi   1.9 s      6.20 sq mi   1.7 s
+  Lawrence city at 80%                  0.645   4.8 s           0.655   3.8 s
+  Douglas County at 80%                 0.715   6.9 s           0.727   5.6 s
+  6 mi circle, Chicago, 90%             0.849  31.5 s           0.836  10.8 s
+  6 mi circle, Ames IA, 90%             0.633   3.9 s           0.643   3.8 s
+  Kansas at 63%                         0.776  33.7 s           0.754  20.3 s
+  Kansas at 75%                         0.744  34.1 s           0.743  28.8 s
+  Iowa at 70%                           0.764  15.8 s           0.766  18.0 s
+Over all 48 test searches (these, 20 more cities and 5 more big ones):
+loops 0.24% bigger or rounder on average (from -6% to +4.2%), 21% less
+time in all (451 s -> 360 s), and less memory at the peak (1.98 -> 1.67 GB
+in the test harness).
+Denver takes longer as its loop no longer needs the stand-in road it used
+before, so the search goes on to a second corridor pass (+2.6% area). The
+biggest losses: Boulder city at 80% (-6%) and the Chicago circle (-1.5%)
+found their old loops late, after 90+ rounds; Kansas at 63% (-3%) is one
+of the big searches, whose loops move by a few percent from tiny changes
+(0.73-0.78 in earlier rounds).
+
+Tried and dropped (no better, or slower for the same loops): polishing the
+best loop again later on, polishing more of the candidates, shorter path
+searches in the polish, mostly short reroutes, a longer refine stage for
+big searches (16 or 24 rounds), and warming up the search workers when
+the page loads.
+
+Questions:
+Q76. A detour is now replaced unless keeping it is worth more than 0.5%
+     of the area. Keep 0.5%, or be stricter (say 2%: a little less area,
+     simpler routes)?
+Q77. Parking aisles and driveways count as twice as long. Should alleys
+     (common behind houses in some cities) count extra too, or stay like
+     any street?
+
+-----------------------------------------------------------------------------
 ROUND 13 (2026-10-20): NO SETTING FAILS; NO MORE COLLAPSING; WIDER CORRIDOR
 -----------------------------------------------------------------------------
 Asked for: no setting that causes an error (Russia at 10% failed), big

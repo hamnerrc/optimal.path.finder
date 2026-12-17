@@ -35,7 +35,7 @@ const TILE_NOT_PATHS = new Set(["corridor", "platform"]);
 const TILE_RAIL_TYPES = new Set(["rail", "narrow_gauge", "preserved"]);
 
 let tileTemplatePromise = null;
-// "z/x/y" -> Promise<{ lines: [{ highway, brunnel, oneway, expressway, driveway, restricted, pts }],
+// "z/x/y" -> Promise<{ lines: [{ highway, brunnel, oneway, expressway, driveway, service, restricted, pts }],
 //                      barriers: [pts] }>  (see tileContents)
 const tileStore = new Map();
 let tileStoreVertices = 0;
@@ -305,9 +305,12 @@ function tileContents(buffer, z, tx, ty) {
         const oneway = props.oneway === 1 ? 1 : props.oneway === -1 ? -1 : 0;
         const expressway = props.expressway === 1;
         const driveway = props.service === "driveway";
+        // (Service roads' kind: driveway, parking_aisle, alley…; see
+        // SOLVER.minorRoadCost.)
+        const service = highway === "service" && props.service ? props.service : null;
         const restricted = isRestricted(props.access, props.foot);
         for (const line of geometry) {
-            for (const pts of clipped(roads, line)) lines.push({ highway, brunnel, oneway, expressway, driveway, restricted, pts });
+            for (const pts of clipped(roads, line)) lines.push({ highway, brunnel, oneway, expressway, driveway, service, restricted, pts });
         }
     }
     for (const name of hops ? ["waterway", "water"] : []) {
@@ -792,7 +795,7 @@ function hopLines(lines, barriers, z) {
             const len2 = ex * ex + ey * ey;
             const t = len2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * ex + (y - ay) * ey) / len2)) : 0;
             const px = Math.round(ax + t * ex), py = Math.round(ay + t * ey);
-            const d = Math.hypot(px - x, py - y);
+            const d = Math.sqrt((px - x) ** 2 + (py - y) ** 2);
             if (d <= reach && d > SNAP_UNITS && (!best || d < best.d)) best = { d, id, si, t, px, py };
         });
         if (!best) continue;
@@ -866,6 +869,7 @@ function linesToWays(lines, z) {
             lons.push(tileXToLng(x, n));
         }
         const tags = { highway: line.highway };
+        if (line.service) tags.service = line.service;
         if (line.oneway) tags.oneway = line.oneway === 1 ? "yes" : "-1";
         if (line.restricted && !line.highway.startsWith("motorway")) tags.access = "no";
         // (A bridge or a tunnel: the elevation under it doesn't count.)

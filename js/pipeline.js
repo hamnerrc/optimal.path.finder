@@ -313,12 +313,18 @@ function corridorPrefetcher(objective) {
 }
 
 // Downloads (into the tile store) the tiles a search for `job` will start
-// with: all roads, or for a big search the major roads of its first stage.
+// with: all roads (and the terrain tiles for their climb), or for a big
+// search the major roads of its first stage.
 // Failures are ignored; the search itself will try again.
 function prefetchRoads(job) {
     const settings = CONFIG.chunked;
     if (sqKmToSqMiles(job.region.areaSqKm) <= settings.fullDetailMaxSqMiles || fewTiles(job.region)) {
-        prefetchTiles(job.region, CONFIG.roadTiles.zoom).catch(() => {});
+        // (Then the terrain tiles for the climb, which the search otherwise
+        // only starts on once the roads are in.)
+        const climb = job.roads?.preferFlat || hasClimbLimits(job.objective);
+        prefetchTiles(job.region, CONFIG.roadTiles.zoom).catch(() => {}).then(() => {
+            if (climb) prefetchClimbTiles(job.region);
+        });
         return;
     }
     const region = job.objective.mode === "start"

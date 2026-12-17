@@ -49,7 +49,8 @@ Earth, Google My Maps) or GPX (Garmin, Strava). Pressing "Find loops" again
 only recomputes start points whose pin or length changed. Road tiles are
 kept in memory, so removing a start point only hides its roads, and a new
 start point nearby loads instantly. Tiles start downloading as soon as a
-pin, shape or place is set, before "Find loop" is pressed. The same search
+pin, shape or place is set, before "Find loop" is pressed (and then the
+terrain tiles for the climb). The same search
 gives the same loop every time.
 
 **Roads & hills** (in the panel, for every mode): avoid motorways,
@@ -64,7 +65,10 @@ used where they are clearly better; and a Hills slider from "No cost" to
 "Avoid hills avidly": each meter of climb counts as 0 to 10 m of extra
 length while searching (3 m by default).
 Paths, trails, sidewalks and rail trails are always used, and so are roads
-and paths marked private or no entry. A loop that uses fence hops, railroad
+and paths marked private or no entry. Parking-lot aisles and driveways can
+be used too, but always count as twice as long while searching, and a loop
+never ducks into a parking lot or round a short side loop just to gain a
+few hundred meters (see "Detours" below). A loop that uses fence hops, railroad
 tracks, motorways or private roads says so in a warning and marks those
 stretches in orange on the map, so they can be checked before running.
 
@@ -139,7 +143,8 @@ If the tile server can't be reached, the Overpass API is used instead.
    junctions are merged into single edges, and of two such edges between
    the same junctions that run along each other (closer than 15 m on
    average: both carriageways of a divided road, as coarse tiles draw them)
-   one is dropped, since the sliver between them is no use to a loop. In
+   the costlier one is dropped, since the sliver between them is no use to
+   a loop. In
    start point mode it also finds
    the shortest path from the start to every junction within half the length
    limit, for the out-and-back stem. `buildFaces()` then makes the map planar
@@ -163,7 +168,7 @@ If the tile server can't be reached, the Overpass API is used instead.
 3. **Block polish** (`FacePolish`). A loop is the boundary of a set of
    blocks. Simulated annealing adds or removes one block at a time (the
    change in length, area and coverage follows exactly from the block's own
-   streets, about a microsecond per move), and now and then reroutes a
+   streets, about a microsecond per move), and every tenth move reroutes a
    stretch of the loop along the shortest path just inside or outside it,
    flipping every block in between. The inside always stays one piece
    without holes or pinch points, so the loop never touches itself. This
@@ -184,9 +189,10 @@ If the tile server can't be reached, the Overpass API is used instead.
    `js/solve.js` runs one search per spare CPU core in Web Workers (started
    when the page loads and kept between searches), each taking its share of
    the sequence. `SearchTracker` stops them once enough sweeps in a row
-   (40 + 4 per worker, and at least half as many as it took to find the
-   best loop) have found nothing more than 0.1% better. Sweeps are counted
-   in sequence order, so the same search always gives the same loop.
+   (16 + 4 per worker, counting at least 3 workers, and at least half as
+   many as it took to find the best loop) have found nothing more than 0.1%
+   better. Sweeps are counted in sequence order, so the same search always
+   gives the same loop.
 5. **Fallbacks for sparse maps.** On a country's major roads a sweep often
    finds nothing: no loop keeps moving forward in angle all the way round.
    Then (and in a big search's rough stage while the best loop misses the
@@ -201,6 +207,21 @@ If the tile server can't be reached, the Overpass API is used instead.
 At a virtual vertex (a road crossing another without a junction) the way
 on depends on the way in, so the sweep keeps separate states for paths
 arriving along each of the two roads.
+
+**Detours.** A runner shouldn't be sent into a parking lot or round a farm
+loop drive for a few hundred meters, even where that adds a little area.
+So parking aisles and driveways count as twice as long while searching
+(`SOLVER.minorRoadCost`), and every loop is cleaned before it's shown
+(`FacePolish.straighten`, from `SweepSearch.result`): a stretch of up to
+800 m that is at least 50 m and 1.5 times longer than the shortest way
+between its ends on the same side of the loop (aisles and driveways
+counted twice) is replaced by that way, as long as each replacement costs
+at most 0.5% of the score and breaks no limit. Of two roads between the
+same junctions that run within 15 m of each other (the carriageways of a
+divided road, or a frontage road), the costlier one (longer, or an aisle or
+drive) is the one dropped from the map; before, it was whichever came
+second, sometimes the main road, which forced loops round parking lots and
+loop drives.
 
 Area is computed exactly from the road geometry (shoelace formula). Coverage
 of the drawn shape is measured with scanlines.
@@ -267,7 +288,7 @@ that, `js/pipeline.js` searches in stages:
    a sweep around the loop's centre is tried too, and the result is
    polished block by block. The result always uses the real road shapes.
 3. The same again in a corridor along the improved loop, so each side can
-   move further (up to three passes, until a pass gains less than 0.5%;
+   move further (up to three passes, until a pass gains less than 1%;
    one for loops over 2,000 km). Every stage counts the climb, the coarse
    ones from coarse terrain tiles (an estimate, but enough that the rough
    loop doesn't settle somewhere the later stages couldn't get it out of).

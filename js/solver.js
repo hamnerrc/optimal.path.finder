@@ -83,18 +83,23 @@ const SOLVER = {
     // the shortfall; scoreLoop uses 6).
     polishShortfall: 40,
     // One in this many polish moves is a reroute (FacePolish.reroute),
-    // whose path search gives up after this many steps.
-    rerouteEvery: 20,
+    // whose path search gives up after this many steps. (Reroutes find
+    // most of what the polish gains: every 10th move rather than every
+    // 20th gave better loops for the time; fewer steps lost some badly.)
+    rerouteEvery: 10,
     reroutePops: 500,
     // Every this many sweeps, a search re-centres on its best loop so far.
     recentreEvery: 3,
     // Start mode: junctions within this distance (beyond the closest one)
     // are also tried as the place the loop is joined from the start.
     stemSlackM: 400,
-    // The search ends after convergeSweeps + 4 × workers sweeps in a row
-    // that improve the best loop by less than minGain (relative), and at
-    // least half as many as it took to find it; see SearchTracker.
-    convergeSweeps: 40,
+    // The search ends after convergeSweeps + 4 × workers (at least 3)
+    // sweeps in a row that improve the best loop by less than minGain
+    // (relative), and at least half as many as it took to find it; see
+    // SearchTracker. (Most searches find their loop early: 16 rather than
+    // 40, with a reroute every 10th polish move rather than every 20th,
+    // found loops as good in much less time, over 48 test searches.)
+    convergeSweeps: 16,
     minGain: 0.001,
     // Improving a rough loop (SweepSearch.refine): rounds are whole passes
     // along the loop, so far fewer are needed.
@@ -119,6 +124,19 @@ const SOLVER = {
         motorway: 0.08, motorway_link: 0.08, trunk: 0.08, trunk_link: 0.08, railway: 0.08,
         primary: 0.03, primary_link: 0.03
     },
+    // Parking aisles and driveways count as this much longer too (always):
+    // a loop uses them only where that helps a lot, rather than dipping into
+    // a parking lot for a little more area (or cutting through one).
+    minorRoadCost: { parking_aisle: 1, driveway: 1 },
+    // Detours (FacePolish.straighten): a stretch of a loop no more than
+    // detourMaxM long that is at least detourMinM and detourRatio times
+    // longer than another way between its ends (minor roads counted as
+    // longer, see minorRoadCost) is replaced by that way, unless that
+    // costs more than detourLoss of the score or misses a limit.
+    detourMaxM: 800,
+    detourMinM: 50,
+    detourRatio: 1.5,
+    detourLoss: 0.005,
     // "Avoid motorways" in the rough stage of a big search (see
     // searchStaged): motorways and trunk roads count as this much longer.
     avoidedRoadCost: 0.5,
@@ -194,9 +212,9 @@ const SOLVER = {
 // The rest (chains of original edges, stem paths) stays on the main thread
 // to turn results back into road geometry (expandLoop).
 function prepareGraph(network, params) {
-    const ids = [...network.nodes.keys()];
-    const index = new Map(ids.map((id, i) => [id, i]));
-    const N = ids.length;
+    const N = network.nodes.size;
+    const index = new Map();
+    for (const id of network.nodes.keys()) index.set(id, index.size);
 
     // Local flat projection (meters) around the middle of the network.
     let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
@@ -219,12 +237,12 @@ function prepareGraph(network, params) {
 
     const ox = new Float64Array(N);
     const oy = new Float64Array(N);
-    ids.forEach((id, i) => {
-        const n = network.nodes.get(id);
+    let i0 = 0;
+    for (const n of network.nodes.values()) {
         const p = project(n.lat, n.lng);
-        ox[i] = p.x;
-        oy[i] = p.y;
-    });
+        ox[i0] = p.x;
+        oy[i0++] = p.y;
+    }
 
     // Original edges (self-loops are dropped: they can't be part of a ring).
     const source = network.edges.filter(edge => edge.from !== edge.to && index.has(edge.from) && index.has(edge.to));
@@ -235,7 +253,9 @@ function prepareGraph(network, params) {
     const oCross = new Float64Array(E0);
     const oExtra = new Float64Array(E0);   // extra cost, in meters
     const oClimb = new Float64Array(E0);   // climb (see addRoadClimb), in meters
+    const oMinor = new Float64Array(E0);   // extra cost of minor roads (minorRoadCost), in meters
     source.forEach((edge, e) => {
+        oMinor[e] = (SOLVER.minorRoadCost[edge.service] || 0) * edge.distance;
         oClimb[e] = edge.climb || 0;
         oFrom[e] = index.get(edge.from);
         oTo[e] = index.get(edge.to);
@@ -243,14 +263,24 @@ function prepareGraph(network, params) {
         oExtra[e] = (params.preferFlat ? (params.climbCost ?? SOLVER.climbCost) * (edge.climb || 0) : 0) +
             (params.preferSmall ? (SOLVER.bigRoadCost[edge.highway] || 0) * edge.distance : 0) +
             (params.avoidMotorways && SOLVER.avoidedRoads.includes(edge.highway) ? SOLVER.avoidedRoadCost * edge.distance : 0) +
-            (edge.highway === "connector" ? SOLVER.connectorCost * edge.distance : 0);
+            (edge.highway === "connector" ? SOLVER.connectorCost * edge.distance : 0) + oMinor[e];
         let cross = 0;
         const c = edge.pts;
-        for (let i = 2; i < c.length; i += 2) {
-            const aLat = c[i - 2], aLng = c[i - 1], bLat = c[i], bLng = c[i + 1];
-            const { x: ax, y: ay } = project(aLat, aLng);
-            const { x: bx, y: by } = project(bLat, bLng);
-            cross += ax * by - bx * ay;
+        if (equalArea) {
+            let a = project(c[0], c[1]);
+            for (let i = 2; i < c.length; i += 2) {
+                const b = project(c[i], c[i + 1]);
+                cross += a.x * b.y - b.x * a.y;
+                a = b;
+            }
+        } else {
+            let ax = (c[1] - lng0) * kx, ay = (c[0] - lat0) * ky;
+            for (let i = 2; i < c.length; i += 2) {
+                const bx = (c[i + 1] - lng0) * kx, by = (c[i] - lat0) * ky;
+                cross += ax * by - bx * ay;
+                ax = bx;
+                ay = by;
+            }
         }
         oCross[e] = cross;
     });
@@ -292,84 +322,127 @@ function prepareGraph(network, params) {
         //    hanging off one corner) or a ring with no junction at all is split
         //    at a middle node, so it can still be used.
         isJunction = new Uint8Array(N);
-        for (let i = 0; i < N; i++) if (alive[i] && deg[i] !== 2) isJunction[i] = 1;
-        for (let pass = 0; ; pass++) {
-            chains = [];
-            const usedEdge = new Uint8Array(E0);
-            const covered = new Uint8Array(N);
-            for (let b = 0; b < N; b++) {
-                if (!isJunction[b]) continue;
-                covered[b] = 1;
-                for (let k = adjOff[b]; k < adjOff[b + 1]; k++) {
-                    let e = adjEdge[k];
-                    if (usedEdge[e] || dead[e] || !alive[other(e, b)]) continue;
-                    const chain = { from: b, to: -1, edges: [], interior: [] };
-                    let at = b;
-                    for (;;) {
-                        usedEdge[e] = 1;
-                        chain.edges.push(e);
-                        at = other(e, at);
-                        if (isJunction[at]) break;
-                        chain.interior.push(at);
-                        covered[at] = 1;
-                        let next = -1;
-                        for (let j = adjOff[at]; j < adjOff[at + 1]; j++) {
-                            const f = adjEdge[j];
-                            if (f !== e && !dead[f] && alive[other(f, at)]) next = f;
-                        }
-                        e = next;
-                    }
-                    chain.to = at;
-                    chains.push(chain);
-                }
+        let junctions = 0;
+        for (let i = 0; i < N; i++) {
+            if (alive[i] && deg[i] !== 2) {
+                isJunction[i] = 1;
+                junctions++;
             }
-            let split = false;
-            for (const chain of chains) {
-                if (chain.from === chain.to) {
-                    isJunction[chain.interior[chain.interior.length >> 1]] = 1;
-                    split = true;
-                }
-            }
-            for (let i = 0; i < N; i++) {
-                if (alive[i] && !covered[i]) {
-                    isJunction[i] = 1;   // a ring with no junction on it
-                    split = true;
-                    break;
-                }
-            }
-            if (!split || pass > 6) break;
         }
-        chains = chains.filter(c => c.from !== c.to);
+        // (A ring with no junction on it: the whole 2-core, as it's connected.)
+        if (!junctions) for (let i = 0; i < N; i++) if (alive[i]) { isJunction[i] = 1; break; }
+        chains = [];
+        const usedEdge = new Uint8Array(E0);
+        let loops = 0;
+        for (let b = 0; b < N; b++) {
+            if (!isJunction[b]) continue;
+            for (let k = adjOff[b]; k < adjOff[b + 1]; k++) {
+                let e = adjEdge[k];
+                if (usedEdge[e] || dead[e] || !alive[other(e, b)]) continue;
+                const edges = [];
+                let at = b;
+                for (;;) {
+                    usedEdge[e] = 1;
+                    edges.push(e);
+                    at = other(e, at);
+                    if (isJunction[at]) break;
+                    let next = -1;
+                    for (let j = adjOff[at]; j < adjOff[at + 1]; j++) {
+                        const f = adjEdge[j];
+                        if (f !== e && !dead[f] && alive[other(f, at)]) next = f;
+                    }
+                    e = next;
+                }
+                if (at === b) loops++;
+                chains.push({ from: b, to: at, edges });
+            }
+        }
+        if (loops) {
+            // Each loop split in two at its middle node, from whichever end
+            // comes first, all in the order the chains would be found in with
+            // that node a junction too: by first junction, then the place of
+            // the chain's first street round it.
+            const out = [];
+            for (const c of chains) {
+                if (c.from !== c.to) {
+                    out.push(c);
+                    continue;
+                }
+                const h = (c.edges.length - 1) >> 1;
+                let mid = c.from;
+                for (let j = 0; j <= h; j++) mid = other(c.edges[j], mid);
+                isJunction[mid] = 1;
+                const first = c.edges.slice(0, h + 1), second = c.edges.slice(h + 1);
+                if (c.from < mid) out.push({ from: c.from, to: mid, edges: first }, { from: c.from, to: mid, edges: second.reverse() });
+                else out.push({ from: mid, to: c.from, edges: first.reverse() }, { from: mid, to: c.from, edges: second });
+            }
+            // (The place in adjEdge, as adjOff rises with the junction.)
+            const at = new Int32Array(adjEdge.length).fill(-1);
+            out.forEach((c, i) => {
+                for (let k = adjOff[c.from]; k < adjOff[c.from + 1]; k++) if (adjEdge[k] === c.edges[0]) at[k] = i;
+            });
+            chains = [];
+            for (let k = 0; k < at.length; k++) if (at[k] >= 0) chains.push(out[at[k]]);
+        }
 
         // Two roads between the same junctions that run (almost) along each
         // other: both carriageways of a divided road, drawn apart by a few
         // meters. A loop gains nothing from the thin "bubble" between them,
         // and junctions on one can't start a loop (see sweepLoop), so one of
-        // them is left out, and the pruning above done again.
+        // them is left out, and the pruning above done again: the costlier
+        // one (longer, or a parking aisle or drive), so that a loop never has
+        // to go round a farmyard or a drive-through to get past it.
         if (round >= 3) break;
-        const byEnds = new Map();
+        // Chains by their lower-numbered end (in order), then grouped by the
+        // other end.
+        const C = chains.length;
+        const lo = new Int32Array(C), hi = new Int32Array(C);
+        const byLo = new Int32Array(N + 1);
+        for (let c = 0; c < C; c++) {
+            lo[c] = Math.min(chains[c].from, chains[c].to);
+            hi[c] = Math.max(chains[c].from, chains[c].to);
+            byLo[lo[c] + 1]++;
+        }
+        for (let i = 0; i < N; i++) byLo[i + 1] += byLo[i];
+        const order = new Int32Array(C), fill = byLo.slice(0, N);
+        for (let c = 0; c < C; c++) order[fill[lo[c]]++] = c;
+        const grouped = new Uint8Array(C);
         let dropped = 0;
-        for (const chain of chains) {
-            let len = 0, cross = 0, at = chain.from;
-            for (const oe of chain.edges) {
-                len += oLen[oe];
-                cross += (oFrom[oe] === at ? 1 : -1) * oCross[oe];
-                at = other(oe, at);
-            }
-            const forward = chain.from < chain.to;
-            const key = forward ? chain.from * N + chain.to : chain.to * N + chain.from;
-            const mine = { len, cross: forward ? cross : -cross, chain };
-            const list = byEnds.get(key);
-            if (!list) {
-                byEnds.set(key, [mine]);
-                continue;
-            }
-            const twin = list.find(o => Math.abs(o.cross - mine.cross) / 2 < SOLVER.bubbleWidthM * Math.max(o.len, len));
-            if (twin) {
-                for (const oe of chain.edges) dead[oe] = 1;
-                dropped++;
-            } else {
-                list.push(mine);
+        for (let i = 0; i < N; i++) {
+            const a = byLo[i], b = byLo[i + 1];
+            if (b - a < 2) continue;
+            for (let x = a; x < b; x++) {
+                const c0 = order[x];
+                if (grouped[c0]) continue;
+                const group = [c0];
+                for (let y = x + 1; y < b; y++) {
+                    if (hi[order[y]] === hi[c0]) {
+                        group.push(order[y]);
+                        grouped[order[y]] = 1;
+                    }
+                }
+                if (group.length < 2) continue;
+                const list = [];
+                for (const c of group) {
+                    const chain = chains[c];
+                    let len = 0, cost = 0, cross = 0, at = chain.from;
+                    for (const oe of chain.edges) {
+                        len += oLen[oe];
+                        cost += oLen[oe] + oExtra[oe];
+                        cross += (oFrom[oe] === at ? 1 : -1) * oCross[oe];
+                        at = other(oe, at);
+                    }
+                    const mine = { len, cost, cross: chain.from < chain.to ? cross : -cross, chain };
+                    const k = list.findIndex(o => Math.abs(o.cross - mine.cross) / 2 < SOLVER.bubbleWidthM * Math.max(o.len, len));
+                    if (k >= 0) {
+                        const drop = mine.cost < list[k].cost ? list[k] : mine;
+                        if (drop !== mine) list[k] = mine;
+                        for (const oe of drop.chain.edges) dead[oe] = 1;
+                        dropped++;
+                    } else {
+                        list.push(mine);
+                    }
+                }
             }
         }
         if (!dropped) break;
@@ -399,6 +472,7 @@ function prepareGraph(network, params) {
     const eCross = new Float64Array(E);
     const eExtra = new Float64Array(E);
     const eClimb = new Float64Array(E);
+    const eMinor = new Float64Array(E);
     const chainOff = new Int32Array(E + 1);
     chains.forEach((chain, e) => {
         chainOff[e + 1] = chainOff[e] + chain.edges.length;
@@ -416,6 +490,7 @@ function prepareGraph(network, params) {
             eLen[e] += oLen[oe];
             eExtra[e] += oExtra[oe];
             eClimb[e] += oClimb[oe];
+            eMinor[e] += oMinor[oe];
             eCross[e] += dir * oCross[oe];
             at = other(oe, at);
         });
@@ -432,8 +507,12 @@ function prepareGraph(network, params) {
             const forward = oFrom[oe] === at;
             for (let k = pts.length ? 1 : 0; k < n; k++) {
                 const j = 2 * (forward ? k : n - 1 - k);
-                const p = project(c[j], c[j + 1]);
-                pts.push(p.x, p.y);
+                if (equalArea) {
+                    const p = project(c[j], c[j + 1]);
+                    pts.push(p.x, p.y);
+                } else {
+                    pts.push((c[j + 1] - lng0) * kx, (c[j] - lat0) * ky);
+                }
             }
             at = other(oe, at);
         }
@@ -461,17 +540,28 @@ function prepareGraph(network, params) {
     };
     // A piece's share of a value for its merged edge (by length).
     const { P, pEdge, pLen } = data.faces;
-    const perPiece = (values) => Float64Array.from({ length: P }, (_, p) => realLen[pEdge[p]] > 0 ? values[pEdge[p]] * pLen[p] / realLen[pEdge[p]] : 0);
+    // (Loops, not TypedArray.from with a function: several times faster.)
+    const perPiece = (values) => {
+        const out = new Float64Array(P);
+        for (let p = 0; p < P; p++) out[p] = realLen[pEdge[p]] > 0 ? values[pEdge[p]] * pLen[p] / realLen[pEdge[p]] : 0;
+        return out;
+    };
+    // Each piece's length with minor roads counted as longer, for finding
+    // detours (FacePolish.straighten). (pLen can include other extra costs.)
+    const pDet = data.faces.pDet = new Float32Array(P);
+    for (let p = 0; p < P; p++) pDet[p] = eLen[pEdge[p]] > 0 ? pLen[p] * (realLen[pEdge[p]] + eMinor[pEdge[p]]) / eLen[pEdge[p]] : 0;
     if (costAsArea) {
         // As area: each meter costs what one more meter of a round loop of
         // the expected length would enclose. (For a round loop that lowers
         // its roundness as much as the same extra length would.)
         const perMeter = 0.8 * expectedLength(params, targetXY) / (2 * Math.PI);
-        data.ePen = Float64Array.from(eExtra, extra => perMeter * extra);
+        data.ePen = new Float64Array(E);
+        for (let e = 0; e < E; e++) data.ePen[e] = perMeter * eExtra[e];
         data.faces.pPen = perPiece(data.ePen);
         // (Shortest paths, e.g. tracing a rough loop, still go by the length
         // with the extra cost: not along a corridor connector.)
-        data.eRoute = Float64Array.from(eLen, (len, e) => len + eExtra[e]);
+        data.eRoute = new Float64Array(E);
+        for (let e = 0; e < E; e++) data.eRoute[e] = eLen[e] + eExtra[e];
     }
     if (hasClimbLimits(params)) {
         // The climb of each road, for the climb limits.
@@ -500,7 +590,8 @@ function prepareGraph(network, params) {
         // (Further if the roads are loaded further: see searchLoop.)
         const reach = Math.max(params.maxLengthM / 2, network.region?.radiusMeters || 0);
         const { dist, prevEdge } = shortestPaths(N, adjOff, adjEdge, oFrom, oTo, oLen, startOrig, reach);
-        data.nStem = Float64Array.from(cOrig, i => dist[i]);
+        data.nStem = new Float64Array(M);
+        for (let c = 0; c < M; c++) data.nStem[c] = dist[cOrig[c]];
         data.startX = ox[startOrig];
         data.startY = oy[startOrig];
         Object.assign(prepared, { startOrig, stemPrev: prevEdge });
@@ -619,6 +710,23 @@ function buildFaces(N, eFrom, eTo, eLen, lines, target) {
     for (let e = 0; e < E; e++) {
         eOff[e] = pFrom.length;
         const p = lines[e];
+        if (cuts[e].length === 0) {
+            // (Not split: one piece, the whole line.)
+            let len = 0, cross = 0;
+            for (let i = 0; i + 3 < p.length; i += 2) {
+                len += Math.sqrt((p[i + 2] - p[i]) ** 2 + (p[i + 3] - p[i + 1]) ** 2);
+                cross += p[i] * p[i + 3] - p[i + 2] * p[i + 1];
+            }
+            pFrom.push(eFrom[e]);
+            pTo.push(eTo[e]);
+            // (Scaled to the edge's geodesic length as below, the same way.)
+            pLen.push(len > 0 ? len * (eLen[e] / len) : 0);
+            pCross.push(cross);
+            pEdge.push(e);
+            pLine.push(p);
+            pCut.push(0);
+            continue;
+        }
         const list = [];
         for (let k = 0; k < cuts[e].length; k += 2) list.push([cuts[e][k], cuts[e][k + 1]]);
         list.sort((a, b) => a[0] - b[0]);
@@ -627,7 +735,7 @@ function buildFaces(N, eFrom, eTo, eLen, lines, target) {
         const finish = (to, cutTo) => {
             let len = 0, cross = 0;
             for (let i = 0; i + 3 < pts.length; i += 2) {
-                len += Math.hypot(pts[i + 2] - pts[i], pts[i + 3] - pts[i + 1]);
+                len += Math.sqrt((pts[i + 2] - pts[i]) ** 2 + (pts[i + 3] - pts[i + 1]) ** 2);
                 cross += pts[i] * pts[i + 3] - pts[i + 2] * pts[i + 1];
             }
             pFrom.push(from);
@@ -697,22 +805,32 @@ function buildFaces(N, eFrom, eTo, eLen, lines, target) {
 
     // Around each vertex: by part, then by direction.
     const groupStart = new Int32Array(2 * P), groupSize = new Int32Array(2 * P), pos = new Int32Array(2 * P);
+    // Pieces leaving in exactly the same direction (duplicate roads drawn
+    // on top of each other) are ordered one way at one end and the other way
+    // at the other, so they enclose an empty sliver.
+    const tie = (h) => (h & 1 ? -1 : 1) * (h >> 1);
+    const order = (a, b) => comp[a >> 1] - comp[b >> 1] || angle[a] - angle[b] || tie(a) - tie(b);
     for (let v = 0; v < V; v++) {
-        // Pieces leaving in exactly the same direction (duplicate roads
-        // drawn on top of each other) are ordered one way at one end and the
-        // other way at the other, so they enclose an empty sliver.
-        const tie = (h) => (h & 1 ? -1 : 1) * (h >> 1);
-        const list = Array.from(vHalf.subarray(vOff[v], vOff[v + 1]))
-            .sort((a, b) => comp[a >> 1] - comp[b >> 1] || angle[a] - angle[b] || tie(a) - tie(b));
+        // (In place: an insertion sort, as there are only a few.)
+        const a0 = vOff[v], a1 = vOff[v + 1];
+        for (let i = a0 + 1; i < a1; i++) {
+            const h = vHalf[i];
+            let j = i - 1;
+            while (j >= a0 && order(vHalf[j], h) > 0) {
+                vHalf[j + 1] = vHalf[j];
+                j--;
+            }
+            vHalf[j + 1] = h;
+        }
         let start = 0;
-        list.forEach((h, i) => {
-            vHalf[vOff[v] + i] = h;
-            if (i > 0 && comp[h >> 1] !== comp[list[i - 1] >> 1]) start = i;
+        for (let i = 0; i < a1 - a0; i++) {
+            const h = vHalf[a0 + i];
+            if (i > 0 && comp[h >> 1] !== comp[vHalf[a0 + i - 1] >> 1]) start = i;
             groupStart[h] = start;
             pos[h] = i;
-        });
-        for (let i = list.length - 1, end = list.length; i >= 0; i--) {
-            const h = list[i];
+        }
+        for (let i = a1 - a0 - 1, end = a1 - a0; i >= 0; i--) {
+            const h = vHalf[a0 + i];
             groupSize[h] = end - groupStart[h];
             if (pos[h] === groupStart[h]) end = groupStart[h];
         }
@@ -861,19 +979,38 @@ function findCrossings(N, eFrom, eTo, lines) {
         cutAt.add(key);
         cuts[e].push(pos, v);
     };
-    const cell = [];
+    // (The segments of one cell: line, index and bounding box, in typed
+    // arrays reused from cell to cell.)
+    let cell = new Int32Array(64), box = new Float64Array(128);
     for (let k = 0; k < np;) {
         const key = Math.floor(pairs[k] / S);
-        cell.length = 0;
+        let n = 0;
         for (; k < np && Math.floor(pairs[k] / S) === key; k++) {
             const sgi = pairs[k] - key * S;
-            cell.push(segLine[sgi], segIndex[sgi]);
+            if (2 * n + 2 > cell.length) {
+                const grown = new Int32Array(2 * cell.length), grownBox = new Float64Array(4 * cell.length);
+                grown.set(cell);
+                grownBox.set(box);
+                cell = grown;
+                box = grownBox;
+            }
+            const e = segLine[sgi], i = segIndex[sgi], p = lines[e];
+            cell[2 * n] = e;
+            cell[2 * n + 1] = i;
+            box[4 * n] = Math.min(p[i], p[i + 2]);
+            box[4 * n + 1] = Math.max(p[i], p[i + 2]);
+            box[4 * n + 2] = Math.min(p[i + 1], p[i + 3]);
+            box[4 * n + 3] = Math.max(p[i + 1], p[i + 3]);
+            n++;
         }
-        if (cell.length < 4) continue;
-        for (let a = 0; a < cell.length; a += 2) {
+        if (n < 2) continue;
+        for (let a = 0; a < 2 * n; a += 2) {
             const ea = cell[a], ia = cell[a + 1], pa = lines[ea];
             const ax = pa[ia], ay = pa[ia + 1], rx = pa[ia + 2] - ax, ry = pa[ia + 3] - ay;
-            for (let b = a + 2; b < cell.length; b += 2) {
+            const x0 = box[2 * a], x1 = box[2 * a + 1], y0 = box[2 * a + 2], y1 = box[2 * a + 3];
+            for (let b = a + 2; b < 2 * n; b += 2) {
+                // (Boxes apart: they can't cross.)
+                if (box[2 * b] > x1 || box[2 * b + 1] < x0 || box[2 * b + 2] > y1 || box[2 * b + 3] < y0) continue;
                 const eb = cell[b];
                 if (eb === ea) {
                     // Non-adjacent segments of one line crossing.
@@ -1491,7 +1628,7 @@ function sweepLoop(g, s, cx, cy, budget, opts, scratch) {
         ang[v] = v === s ? 0 : a;
         sel.push(v);
     }
-    sortByKey(sel, ang, V);
+    sortByKey(sel, ang);
     const M = sel.length;
     for (let i = 0; i < M; i++) {
         rank[sel[i]] = i;
@@ -1520,7 +1657,7 @@ function sweepLoop(g, s, cx, cy, budget, opts, scratch) {
         fOff[i] = n;
         const v = sel[i];
         const home = end >= 0 ? end : s;
-        dS[i] = Math.hypot(x[v] - x[home], y[v] - y[home]);
+        dS[i] = Math.sqrt((x[v] - x[home]) ** 2 + (y[v] - y[home]) ** 2);
         for (let j = vOff[v]; j < vOff[v + 1]; j++) {
             const p = vPiece[j];
             const forward = pFrom[p] === v;
@@ -1570,8 +1707,19 @@ function sweepLoop(g, s, cx, cy, budget, opts, scratch) {
         scratch.pState = new Int32Array(size);
         scratch.pSlot = new Int32Array(size);
     }
-    const { st, pState, pSlot } = scratch;
-    for (let i = 0; i < W * size; i += W) st[i] = -Infinity;
+    if (!scratch.rowGen || scratch.rowGen.length < rows) {
+        scratch.rowGen = new Int32Array(rows);
+        scratch.rowLo = new Int32Array(rows);
+        scratch.rowHi = new Int32Array(rows);
+        scratch.gen = 0;
+    }
+    const { st, pState, pSlot, rowGen, rowLo, rowHi } = scratch;
+    // Each row's states are set up when a path first reaches it, and only
+    // its buckets rowLo..rowHi (those reached so far, and any in between)
+    // are in use: most rows hold paths of only some of the lengths.
+    const gen = ++scratch.gen;
+    rowGen[0] = gen;
+    rowLo[0] = rowHi[0] = 0;
     for (let k = 0; k < W; k++) st[k] = 0;
     const q = budget / K;
     const lambda = opts.lambda;
@@ -1585,52 +1733,67 @@ function sweepLoop(g, s, cx, cy, budget, opts, scratch) {
         // (Pruning by shorter paths is off at split vertices, so their rows
         // don't need to be told apart here.)
         let top = -Infinity;
-        for (let state = rowStart[i] * K; state < rowStart[i + 1] * K; state++) {
-            const at = W * state;
-            const a0 = st[at];
-            if (a0 === -Infinity) continue;
-            const c0 = st[at + 1];
-            // Skip if a shorter path here is at least as good (not where
-            // the way on depends on the way in).
-            const w0 = a0 + mu * c0;
-            if (w0 <= top && !split) continue;
-            top = Math.max(top, w0);
-            const l0 = st[at + 2];
-            const k0 = fClimb ? st[at + 3] : 0;
-            const pIn = split && i > 0 ? fHalf[pSlot[state]] >> 1 : -1;
-            for (let j = e0; j < e1; j++) {
-                if (split) {
-                    const pOut = fHalf[j] >> 1;
-                    const ok = pIn < 0 ? !cutEnd(pOut, v)
-                        : cutEnd(pIn, v) ? cutEnd(pOut, v) && pEdge[pOut] === pEdge[pIn] : !cutEnd(pOut, v);
-                    if (!ok) continue;
-                }
-                const l1 = l0 + fLen[j];
-                const r = fTo[j];
-                if (l1 + dS[r] > budget) continue;
-                const a1 = a0 + fArea[j];
-                const c1 = c0 + fCov[j];
-                if (r === M) {
-                    const k1 = fClimb ? k0 + fClimb[j] : undefined;
-                    const result = opts.close(a1, c1, l1, k1);
-                    if (!best || isBetterResult(result, best)) {
-                        best = { area: a1, covered: c1, length: l1, climb: k1, score: result.score, feasible: result.feasible, rank: result.rank, off: result.off };
-                        bestState = state;
-                        bestSlot = j;
+        for (let row = rowStart[i]; row < rowStart[i + 1]; row++) {
+            if (rowGen[row] !== gen) continue;
+            for (let state = row * K + rowLo[row], last = row * K + rowHi[row]; state <= last; state++) {
+                const at = W * state;
+                const a0 = st[at];
+                if (a0 === -Infinity) continue;
+                const c0 = st[at + 1];
+                // Skip if a shorter path here is at least as good (not where
+                // the way on depends on the way in).
+                const w0 = a0 + mu * c0;
+                if (w0 <= top && !split) continue;
+                top = Math.max(top, w0);
+                const l0 = st[at + 2];
+                const k0 = fClimb ? st[at + 3] : 0;
+                const pIn = split && i > 0 ? fHalf[pSlot[state]] >> 1 : -1;
+                for (let j = e0; j < e1; j++) {
+                    if (split) {
+                        const pOut = fHalf[j] >> 1;
+                        const ok = pIn < 0 ? !cutEnd(pOut, v)
+                            : cutEnd(pIn, v) ? cutEnd(pOut, v) && pEdge[pOut] === pEdge[pIn] : !cutEnd(pOut, v);
+                        if (!ok) continue;
                     }
-                    continue;
-                }
-                let kk = (l1 / q) | 0;
-                if (kk >= K) kk = K - 1;
-                const idx = (rowStart[r] + (fGroup[j] > 0 ? fGroup[j] : 0)) * K + kk;
-                const old = st[W * idx];
-                if (old === -Infinity || a1 + mu * c1 - lambda * l1 > old + mu * st[W * idx + 1] - lambda * st[W * idx + 2]) {
-                    st[W * idx] = a1;
-                    st[W * idx + 1] = c1;
-                    st[W * idx + 2] = l1;
-                    if (fClimb) st[W * idx + 3] = k0 + fClimb[j];
-                    pState[idx] = state;
-                    pSlot[idx] = j;
+                    const l1 = l0 + fLen[j];
+                    const r = fTo[j];
+                    if (l1 + dS[r] > budget) continue;
+                    const a1 = a0 + fArea[j];
+                    const c1 = c0 + fCov[j];
+                    if (r === M) {
+                        const k1 = fClimb ? k0 + fClimb[j] : undefined;
+                        const result = opts.close(a1, c1, l1, k1);
+                        if (!best || isBetterResult(result, best)) {
+                            best = { area: a1, covered: c1, length: l1, climb: k1, score: result.score, feasible: result.feasible, rank: result.rank, off: result.off };
+                            bestState = state;
+                            bestSlot = j;
+                        }
+                        continue;
+                    }
+                    let kk = (l1 / q) | 0;
+                    if (kk >= K) kk = K - 1;
+                    const row = rowStart[r] + (fGroup[j] > 0 ? fGroup[j] : 0);
+                    const idx = row * K + kk;
+                    if (rowGen[row] !== gen) {
+                        rowGen[row] = gen;
+                        rowLo[row] = rowHi[row] = kk;
+                        st[W * idx] = -Infinity;
+                    } else if (kk < rowLo[row]) {
+                        for (let k = kk; k < rowLo[row]; k++) st[W * (row * K + k)] = -Infinity;
+                        rowLo[row] = kk;
+                    } else if (kk > rowHi[row]) {
+                        for (let k = rowHi[row] + 1; k <= kk; k++) st[W * (row * K + k)] = -Infinity;
+                        rowHi[row] = kk;
+                    }
+                    const old = st[W * idx];
+                    if (old === -Infinity || a1 + mu * c1 - lambda * l1 > old + mu * st[W * idx + 1] - lambda * st[W * idx + 2]) {
+                        st[W * idx] = a1;
+                        st[W * idx + 1] = c1;
+                        st[W * idx + 2] = l1;
+                        if (fClimb) st[W * idx + 3] = k0 + fClimb[j];
+                        pState[idx] = state;
+                        pSlot[idx] = j;
+                    }
                 }
             }
         }
@@ -1655,20 +1818,38 @@ function sweepLoop(g, s, cx, cy, budget, opts, scratch) {
     return { ...best, edges, dirs };
 }
 
-// Sorts vertex ids (below maxId) by key[id] (keys in [0, 2π)). Packs each key and id into
-// one number so a native numeric sort can do it, which is several times
-// faster than sorting with a comparator.
-function sortByKey(ids, key, maxId) {
+// Sorts vertex ids by key[id] (keys in [0, 2π), in steps of 2π / 2³¹),
+// ties by id if the ids come in increasing order: a radix sort (three
+// passes of 11 bits), several times faster than sorting with a comparator.
+const radix = { q: null, q2: null, tmp: null, count: new Int32Array(2048) };
+function sortByKey(ids, key) {
     const n = ids.length;
-    if (maxId > 2 ** 21) {
-        ids.sort((a, b) => key[a] - key[b]);
-        return;
+    if (!radix.q || radix.q.length < n) {
+        radix.q = new Uint32Array(n);
+        radix.q2 = new Uint32Array(n);
+        radix.tmp = new Int32Array(n);
     }
-    const packed = new Float64Array(n);
-    const scale = 2 ** 31 / (2 * Math.PI);
-    for (let i = 0; i < n; i++) packed[i] = Math.floor(key[ids[i]] * scale) * 2 ** 21 + ids[i];
-    packed.sort();
-    for (let i = 0; i < n; i++) ids[i] = packed[i] % 2 ** 21;
+    let q = radix.q, q2 = radix.q2, a = ids, b = radix.tmp;
+    const scale = 2 ** 31 / (2 * Math.PI), count = radix.count;
+    for (let i = 0; i < n; i++) q[i] = Math.floor(key[ids[i]] * scale);
+    for (let shift = 0; shift < 33; shift += 11) {
+        count.fill(0);
+        for (let i = 0; i < n; i++) count[(q[i] >>> shift) & 2047]++;
+        let sum = 0;
+        for (let d = 0; d < 2048; d++) {
+            const c = count[d];
+            count[d] = sum;
+            sum += c;
+        }
+        for (let i = 0; i < n; i++) {
+            const at = count[(q[i] >>> shift) & 2047]++;
+            b[at] = a[i];
+            q2[at] = q[i];
+        }
+        [a, b] = [b, a];
+        [q, q2] = [q2, q];
+    }
+    if (a !== ids) for (let i = 0; i < n; i++) ids[i] = a[i];
 }
 
 // Target area inside the fan from the centre to the straight street from
@@ -1984,16 +2165,7 @@ class FacePolish {
                 const rank = this.rank(area, this.length + move.dLength, this.covered + move.dCovered, move.stem, climb, real);
                 const better = rank < bestRank || (rank === bestRank && next > best);
                 if (atBest && !better) bestInside = inR.slice();
-                for (const f of move.faces) this.flip(f);
-                // Flipping blocks one by one can pass through states where
-                // out[] is overwritten; set it again around them.
-                for (const f of move.faces) {
-                    for (let k = fc.faceOff[f]; k < fc.faceOff[f + 1]; k++) {
-                        const p = fc.faceHalf[k] >> 1;
-                        if (this.onB[p] >= 0) this.setOut(p);
-                    }
-                }
-                this.stem = move.stem;
+                this.applyMove(move);
                 current = next;
                 atBest = better;
                 if (better) {
@@ -2063,7 +2235,6 @@ class FacePolish {
             if (i + 1 >= k && !this.cutEnd(h >> 1, v)) break;
         }
         const b = v;
-        for (const h of stretch) this.onPath[h >> 1] = stamp;
 
         // Shortest path a → b using only streets with the same side (both
         // outside, or both inside) and no other vertex of the loop.
@@ -2074,7 +2245,9 @@ class FacePolish {
         dist[a] = 0;
         seen[a] = stamp;
         prevPiece[a] = -1;
-        heap.push(Math.hypot(fc.vX[a] - bx, fc.vY[a] - by), a);
+        // (Math.sqrt rather than Math.hypot here and in other hot loops:
+        // several times faster.)
+        heap.push(Math.sqrt((fc.vX[a] - bx) ** 2 + (fc.vY[a] - by) ** 2), a);
         const limit = 3 * lengthS;
         let found = false, pops = 0;
         while (heap.size > 0 && pops++ < SOLVER.reroutePops) {
@@ -2100,10 +2273,24 @@ class FacePolish {
                 seen[w] = stamp;
                 dist[w] = dw;
                 prevPiece[w] = p;
-                heap.push(dw + Math.hypot(fc.vX[w] - bx, fc.vY[w] - by), w);
+                heap.push(dw + Math.sqrt((fc.vX[w] - bx) ** 2 + (fc.vY[w] - by) ** 2), w);
             }
         }
         if (!found) return null;
+        return this.pathMove(stretch, a, b, grow, lengthS, pen, climb, dist[b]);
+    }
+
+    // The move that replaces `stretch` (the loop's half-edges from a to b,
+    // whose length, area lost to extra costs and climb are lengthS, pen and
+    // -climb) by the path from a to b of the last path search (prevPiece),
+    // of length lengthP, just outside the loop (grow) or just inside,
+    // flipping all the blocks in between. Returns { faces, dArea, dLength,
+    // dCovered, dPen, dClimb, stem } (dPen: the change in area lost to
+    // extra costs), or null if those aren't blocks that can flip.
+    pathMove(stretch, a, b, grow, lengthS, pen, climb, lengthP) {
+        const { fc, inR, prevPiece } = this;
+        const stamp = ++this.stamp;
+        for (const h of stretch) this.onPath[h >> 1] = stamp;
         const pathVertices = [];
         for (let w = b; w !== a;) {
             const p = prevPiece[w];
@@ -2155,7 +2342,160 @@ class FacePolish {
             }
             for (const w of pathVertices) if (nStem[w] < stem) stem = nStem[w];
         }
-        return { faces, dArea: sign * dArea + pen, dCovered: sign * dCovered, dLength: dist[b] - lengthS, dPen: pen, dClimb: climb, stem };
+        return { faces, dArea: sign * dArea + pen, dCovered: sign * dCovered, dLength: lengthP - lengthS, dPen: pen, dClimb: climb, stem };
+    }
+
+    // Applies a move (see pathMove).
+    applyMove(move) {
+        const { fc } = this;
+        for (const f of move.faces) this.flip(f);
+        // Flipping blocks one by one can pass through states where out[] is
+        // overwritten; set it again around them.
+        for (const f of move.faces) {
+            for (let k = fc.faceOff[f]; k < fc.faceOff[f + 1]; k++) {
+                const p = fc.faceHalf[k] >> 1;
+                if (this.onB[p] >= 0) this.setOut(p);
+            }
+        }
+        this.stem = move.stem;
+    }
+
+    // Replaces detours (see SOLVER.detourMaxM): short stretches of the loop
+    // much longer than another way between their ends (minor roads counted
+    // as longer: see pDet), such as a dip into a parking lot for a little
+    // more area, each by that other way, if that costs no more than
+    // detourLoss of the score and misses no more limits. Longest detours
+    // first. Returns how many were replaced.
+    straighten() {
+        const { fc } = this;
+        if (!fc.pDet || this.bCount < 4) return 0;
+        const maxLoss = Math.log(1 + SOLVER.detourLoss);
+        let removed = 0;
+        for (let round = 0; round < 200; round++) {
+            const move = this.worstDetour(maxLoss);
+            if (!move) break;
+            this.applyMove(move);
+            removed++;
+        }
+        return removed;
+    }
+
+    // The longest detour that can be replaced (see straighten), as a move
+    // (see pathMove), or null.
+    worstDetour(maxLoss) {
+        const { fc, inR, out, vB, dist, prevPiece, seen, heap } = this;
+        const { detourMaxM: maxM, detourMinM: minM, detourRatio: ratio } = SOLVER;
+        const pDet = fc.pDet;
+        // The loop in order: vertices, the half-edges leaving them, and the
+        // length so far (twice round, for stretches past the end).
+        const p0 = this.bList[0];
+        const h0 = inR[fc.hFace[2 * p0]] ? 2 * p0 : 2 * p0 + 1;
+        const v0 = h0 & 1 ? fc.pTo[p0] : fc.pFrom[p0];
+        const verts = [], halves = [];
+        for (let v = v0; ;) {
+            const h = out[v];
+            if (h < 0 || verts.length > this.bCount) return null;
+            verts.push(v);
+            halves.push(h);
+            v = h & 1 ? fc.pFrom[h >> 1] : fc.pTo[h >> 1];
+            if (v === v0) break;
+        }
+        const n = verts.length;
+        const cum = new Float64Array(2 * n + 1);
+        for (let k = 0; k < 2 * n; k++) cum[k + 1] = cum[k] + pDet[halves[k % n] >> 1];
+        const most = Math.min(maxM, cum[n] / 3);
+        if (!this.target || this.target.length < fc.V) this.target = new Uint32Array(fc.V);
+        const target = this.target;
+        const current = this.logScore(this.area, this.length, this.covered, this.stem, this.climb, this.area + this.pen);
+        const rank = this.rank(this.area, this.length, this.covered, this.stem, this.climb, this.area + this.pen);
+        let best = null, bestExcess = 0;
+        for (let i = 0; i < n; i++) {
+            const a = verts[i];
+            if (this.cutEnd(halves[i] >> 1, a)) continue;
+            // Only where the loop comes back toward itself (no other way can
+            // be shorter than a straight line).
+            let suspect = false, last = i;
+            for (let j = i + 1; j < i + n - 1 && cum[j] - cum[i] <= most; j++) {
+                last = j;
+                const b = verts[j % n], S = cum[j] - cum[i];
+                const straight = Math.sqrt((fc.vX[b] - fc.vX[a]) ** 2 + (fc.vY[b] - fc.vY[a]) ** 2);
+                if (S - straight >= minM && S >= ratio * straight) suspect = true;
+            }
+            if (!suspect) continue;
+            for (const grow of [false, true]) {
+                // Shortest ways from a to the next vertices of the loop
+                // (up to `last`), on one side of it.
+                const stamp = ++this.stamp;
+                for (let j = i + 1; j <= last; j++) target[verts[j % n]] = stamp;
+                heap.size = 0;
+                dist[a] = 0;
+                seen[a] = stamp;
+                prevPiece[a] = -1;
+                heap.push(0, a);
+                const limit = cum[last] - cum[i] - minM;
+                while (heap.size > 0) {
+                    const u = heap.pop();
+                    const du = dist[u];
+                    if (du > limit) break;
+                    if (u !== a && target[u] === stamp) continue;
+                    const via = prevPiece[u];
+                    for (let k = fc.vOff[u]; k < fc.vOff[u + 1]; k++) {
+                        const p = fc.vPiece[k];
+                        if (p === via) continue;
+                        const inL = inR[fc.hFace[2 * p]], inRt = inR[fc.hFace[2 * p + 1]];
+                        if (inL !== inRt || (inL === 1) !== !grow) continue;
+                        if (fc.vCut[u] && (via >= 0 ? !this.canPass(via, p, u) : this.cutEnd(p, u))) continue;
+                        const w = fc.pFrom[p] === u ? fc.pTo[p] : fc.pFrom[p];
+                        const isTarget = target[w] === stamp;
+                        if (!isTarget && vB[w]) continue;
+                        if (isTarget && this.cutEnd(p, w)) continue;
+                        const dw = du + pDet[p];
+                        if (seen[w] === stamp && dw >= dist[w]) continue;
+                        seen[w] = stamp;
+                        dist[w] = dw;
+                        prevPiece[w] = p;
+                        heap.push(dw, w);
+                    }
+                }
+                // Detours ending at each vertex reached, longest first.
+                const found = [];
+                for (let j = i + 1; j <= last; j++) {
+                    const b = verts[j % n];
+                    if (seen[b] !== stamp || this.cutEnd(halves[(j - 1) % n] >> 1, b)) continue;
+                    const S = cum[j] - cum[i], P = dist[b];
+                    if (S - P >= minM && S >= ratio * P && S - P > bestExcess) found.push([S - P, j]);
+                }
+                found.sort((x, y) => y[0] - x[0]);
+                for (const [excess, j] of found) {
+                    const b = verts[j % n];
+                    const stretch = [];
+                    let lengthS = 0, pen = 0, climb = 0;
+                    for (let k = i; k < j; k++) {
+                        const h = halves[k % n];
+                        stretch.push(h);
+                        lengthS += fc.pLen[h >> 1];
+                        if (fc.pPen) pen += fc.pPen[h >> 1];
+                        if (fc.pClimb) climb -= fc.pClimb[h >> 1];
+                    }
+                    let lengthP = 0;
+                    for (let w = b; w !== a;) {
+                        const p = prevPiece[w];
+                        lengthP += fc.pLen[p];
+                        w = fc.pFrom[p] === w ? fc.pTo[p] : fc.pFrom[p];
+                    }
+                    const move = this.pathMove(stretch, a, b, grow, lengthS, pen, climb, lengthP);
+                    if (!move) continue;
+                    const area = this.area + move.dArea, climbNext = this.climb + move.dClimb, real = area + this.pen - move.dPen;
+                    const next = this.logScore(area, this.length + move.dLength, this.covered + move.dCovered, move.stem, climbNext, real);
+                    if (!(current - next <= maxLoss)) continue;
+                    if (this.rank(area, this.length + move.dLength, this.covered + move.dCovered, move.stem, climbNext, real) > rank) continue;
+                    best = move;
+                    bestExcess = excess;
+                    break;
+                }
+            }
+        }
+        return best;
     }
 
     // The boundary as a loop of merged edges, starting at the junction
@@ -2561,7 +2901,7 @@ class SweepSearch {
             // Vertices by position along the loop, so a window's sweep only
             // looks at the vertices in its stretch.
             const byOrder = Int32Array.from({ length: F.V }, (_, k) => k);
-            sortByKey(byOrder, Float64Array.from(along.order, o => o / along.period * 2 * Math.PI * (1 - 1e-12)), F.V);
+            sortByKey(byOrder, Float64Array.from(along.order, o => o / along.period * 2 * Math.PI * (1 - 1e-12)));
             this.alongLoop = { along, byOrder, sortedPos: Float64Array.from(byOrder, k => along.order[k]) };
         }
         const { along, byOrder, sortedPos } = this.alongLoop;
@@ -2788,7 +3128,10 @@ class SweepSearch {
         if (!this.polish.load(loop.edges, loop.dirs)) return null;
         // (A rough loop only sets the shape: a quarter of the effort.)
         const most = this.params.rough ? SOLVER.polishMoves / 4 : SOLVER.polishMoves;
-        const moves = Math.max(most / 4, Math.min(most, 200 * this.polish.bCount));
+        // (About 100 moves per street of the loop, and at least an eighth of
+        // the most: in tests as good as 200 with reroutes every 10th move,
+        // in half the time.)
+        const moves = Math.max(most / 8, Math.min(most, 100 * this.polish.bCount));
         return this.polish.anneal(moves, SOLVER.polishHeat, SOLVER.polishHeat / 100, this.random) || (keep ? this.polish.loop() : null);
     }
 
@@ -2884,10 +3227,28 @@ class SweepSearch {
         return polish.loop();
     }
 
-    // The leader as plain data (for postMessage). See expandLoop() for the
-    // road geometry.
+    // A loop with its detours replaced (see FacePolish.straighten), if it
+    // has any: the loop as reported (see result), worked out once per loop.
+    // (Not the rough loop of a big search: it only sets the shape.)
+    clean(loop) {
+        if (!loop || this.params.rough) return loop;
+        if (this.cleaned?.from === loop) return this.cleaned.loop;
+        let out = loop;
+        const polish = this.makePolish();
+        if (polish.load(loop.edges, loop.dirs) && polish.straighten() > 0) {
+            const lp = polish.loop();
+            const cand = this.candidate(lp, lp.join, lp.stem, loop.center);
+            // (Measured exactly, it may come out a little differently.)
+            if (rankOf(cand) <= rankOf(loop)) out = cand;
+        }
+        this.cleaned = { from: loop, loop: out };
+        return out;
+    }
+
+    // The leader as plain data (for postMessage), detours replaced (see
+    // clean). See expandLoop() for the road geometry.
     result() {
-        const b = this.best;
+        const b = this.clean(this.best);
         if (!b) return null;
         const { g } = this;
         const { toLatLng } = this;
@@ -3049,7 +3410,7 @@ function traceLoop(g, ring, nearest = junctionFinder(g), spacing = 300) {
         heap.size = 0;
         dist[from] = 0;
         touched.push(from);
-        heap.push(Math.hypot(x[from] - x[to], y[from] - y[to]), from);
+        heap.push(Math.sqrt((x[from] - x[to]) ** 2 + (y[from] - y[to]) ** 2), from);
         while (heap.size > 0) {
             if (heap.keys[0] > limit) return null;
             const u = heap.pop();
@@ -3063,7 +3424,7 @@ function traceLoop(g, ring, nearest = junctionFinder(g), spacing = 300) {
                     if (dist[v] === Infinity) touched.push(v);
                     dist[v] = d;
                     prev[v] = e;
-                    heap.push(d + Math.hypot(x[v] - x[to], y[v] - y[to]), v);
+                    heap.push(d + Math.sqrt((x[v] - x[to]) ** 2 + (y[v] - y[to]) ** 2), v);
                 }
             }
         }
@@ -3357,7 +3718,7 @@ class SearchTracker {
     constructor(workers, refining = false, rough = false) {
         this.rough = rough;
         this.minStale = refining ? SOLVER.refineSweeps + 2 * workers
-            : rough ? SOLVER.roughSweeps + 2 * workers : SOLVER.convergeSweeps + 4 * workers;
+            : rough ? SOLVER.roughSweeps + 2 * workers : SOLVER.convergeSweeps + 4 * Math.max(3, workers);
         this.needed = this.minStale;
         this.stale = 0;
         this.rounds = 0;

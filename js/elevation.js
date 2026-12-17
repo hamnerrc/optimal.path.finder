@@ -185,6 +185,17 @@ async function addRoadClimb(network, signal) {
     return true;
 }
 
+// Starts downloading the terrain tiles that addRoadClimb will most likely
+// read for a search of all roads in `region`: those covering the region at
+// the zoom its roads would pick (in tests, always the zoom they did pick).
+// Failures are ignored; the search itself tries again.
+function prefetchClimbTiles(region) {
+    const { searchMaxZoom, searchMaxTiles } = CONFIG.elevation;
+    let z = searchMaxZoom, tiles = tilesCovering(region, z);
+    while (z > 1 && tiles.length > searchMaxTiles) tiles = tilesCovering(region, --z);
+    for (const { x, y } of tiles) terrainTile(`${z}/${x}/${y}`).catch(() => {});
+}
+
 // --- Open-Meteo (fallback) ---------------------------------------------------
 
 async function openMeteoHeights(points, signal) {

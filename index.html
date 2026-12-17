@@ -16,26 +16,26 @@
     <!-- Scripts and styles carry the release number (?v=), so a browser never
          mixes files from two releases out of its cache: bump it with every
          change. -->
-    <link rel="stylesheet" href="css/style.css?v=15">
+    <link rel="stylesheet" href="css/style.css?v=16">
 
     <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-    <script defer src="js/config.js?v=15"></script>
-    <script defer src="js/geometry.js?v=15"></script>
-    <script defer src="js/units.js?v=15"></script>
-    <script defer src="js/storage.js?v=15"></script>
-    <script defer src="js/overpass.js?v=15"></script>
-    <script defer src="js/vectortiles.js?v=15"></script>
-    <script defer src="js/roadtiles.js?v=15"></script>
-    <script defer src="js/network.js?v=15"></script>
-    <script defer src="js/solver.js?v=15"></script>
-    <script defer src="js/solve.js?v=15"></script>
-    <script defer src="js/pipeline.js?v=15"></script>
-    <script defer src="js/loop.js?v=15"></script>
-    <script defer src="js/elevation.js?v=15"></script>
-    <script defer src="js/export.js?v=15"></script>
-    <script defer src="js/map.js?v=15"></script>
-    <script defer src="js/app.js?v=15"></script>
+    <script defer src="js/config.js?v=16"></script>
+    <script defer src="js/geometry.js?v=16"></script>
+    <script defer src="js/units.js?v=16"></script>
+    <script defer src="js/storage.js?v=16"></script>
+    <script defer src="js/overpass.js?v=16"></script>
+    <script defer src="js/vectortiles.js?v=16"></script>
+    <script defer src="js/roadtiles.js?v=16"></script>
+    <script defer src="js/network.js?v=16"></script>
+    <script defer src="js/solver.js?v=16"></script>
+    <script defer src="js/solve.js?v=16"></script>
+    <script defer src="js/pipeline.js?v=16"></script>
+    <script defer src="js/loop.js?v=16"></script>
+    <script defer src="js/elevation.js?v=16"></script>
+    <script defer src="js/export.js?v=16"></script>
+    <script defer src="js/map.js?v=16"></script>
+    <script defer src="js/app.js?v=16"></script>
 </head>
 
 <body>
@@ -328,7 +328,7 @@
             <p class="hint"><strong>Area and Place:</strong> the roundest loop (4π × area ÷ length², 1 for a circle) that surrounds as much of the area as you ask for: at least that much, and at most the second number if you give one (as a share, or in sq mi or sq km); of two equally round loops, the bigger. Roads up to 20% beyond the area are used, or further if that isn't enough.</p>
             <p class="hint"><strong>Limits</strong> are optional (blank: none). The area limits are for Start point; in Area and Place the area surrounded is set above. If they can't all be met, the longest distance comes first, then the most climb, then the shortest distance and the area limits, then how much of the area to surround, then the least climb; a loop that misses one gets as close as it can and says so. Climb limits use an estimate from terrain data; the elevation profile is more exact.</p>
             <p class="hint"><strong>Hills:</strong> each meter of climb counts as that many meters of extra length while searching, so a flatter loop wins when it's about as good.</p>
-            <p class="hint"><strong>Roads:</strong> paths, trails, sidewalks and rail trails are always used. Fence hops never cross a road, railroad, river or shore, and never start or end on a driveway, bridge or tunnel. Check the orange stretches before you run.</p>
+            <p class="hint"><strong>Roads:</strong> paths, trails, sidewalks and rail trails are always used. Parking-lot aisles and driveways only where they really help: a loop won't duck into a parking lot just to add a little. Fence hops never cross a road, railroad, river or shore, and never start or end on a driveway, bridge or tunnel. Check the orange stretches before you run.</p>
             <p class="hint">The search keeps going until it stops finding better loops; press Stop at any time to keep the best so far. Big areas are searched in stages, first on major roads.</p>
         </details>
 
