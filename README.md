@@ -219,9 +219,8 @@ counted twice) is replaced by that way, as long as each replacement costs
 at most 0.5% of the score and breaks no limit. Of two roads between the
 same junctions that run within 15 m of each other (the carriageways of a
 divided road, or a frontage road), the costlier one (longer, or an aisle or
-drive) is the one dropped from the map; before, it was whichever came
-second, sometimes the main road, which forced loops round parking lots and
-loop drives.
+drive) is the one dropped from the map, so a loop never has to go round
+a parking lot or a loop drive to get past it.
 
 Area is computed exactly from the road geometry (shoelace formula). Coverage
 of the drawn shape is measured with scanlines.
@@ -339,8 +338,7 @@ three (each holds a copy), and each stage's data is released as soon as
 it's done.
 
 Times in Chrome on a 2015 dual-core laptop, from a cold start (nothing
-downloaded yet): Kansas at 75% about 45 seconds (it was about 3 minutes,
-for a less round loop); the United States at 10% about 50 seconds, with
+downloaded yet): Kansas at 75% about 45 seconds; the United States at 10% about 50 seconds, with
 the tab's memory peaking around 1.4 GB (the live data is under 1 GB; the
 rest is garbage the browser hasn't collected yet); Russia at 10% about 70
 seconds (half of it downloading the major roads of its whole convex hull),
