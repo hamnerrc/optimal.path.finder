@@ -4,7 +4,7 @@
 
 const CONFIG = {
     // Release number, as in index.html's ?v= (for the worker's scripts).
-    release: 16,
+    release: 17,
 
     map: {
         initialCenter: [20, 0],

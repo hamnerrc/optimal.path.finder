@@ -20,6 +20,11 @@ const METERS_PER_MILE = 1609.344;
 const SQ_KM_PER_SQ_MILE = 2.589988;
 const DEG = Math.PI / 180;
 
+// A longitude back in -180…180. (Roads across the antimeridian are kept
+// continuous, e.g. at -180.04 rather than 179.96, so lines don't jump
+// across the map; files and services want the usual range.)
+const wrapLng = (lng) => ((lng + 180) % 360 + 360) % 360 - 180;
+
 const metersToMiles = (m) => m / METERS_PER_MILE;
 const milesToMeters = (mi) => mi * METERS_PER_MILE;
 const sqKmToSqMiles = (km2) => km2 / SQ_KM_PER_SQ_MILE;

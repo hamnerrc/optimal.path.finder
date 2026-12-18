@@ -3863,9 +3863,10 @@ function expandLoop(prep, res, params, exact) {
     // motorways (usually closed to people on foot or bike), roads marked
     // private, and connectors (the rough loop on simplified major roads,
     // see searchStaged), each a run of road geometry.
-    const coords = [], flags = [];
+    const coords = [], flags = [], stepStart = [];
     let hops = 0, railM = 0, motorwayM = 0, privateM = 0, connectorM = 0;
     for (const [e, dir] of ordered) {
+        stepStart.push(Math.max(0, coords.length - 1));
         const edge = prep.source[e];
         const kind = edge.highway === "hop" ? "hop" : edge.highway === "railway" ? "rail" : edge.highway === "connector" ? "connector"
             : edge.highway === "motorway" || edge.highway === "motorway_link" ? "motorway" : edge.restricted ? "private" : null;
@@ -3925,6 +3926,8 @@ function expandLoop(prep, res, params, exact) {
         rank: res.rank,
         off: res.off,
         climbM,                       // climb, as the search estimated it (0 if not read)
+        // (For turn directions: see loopTurns.)
+        turns: loopTurns(prep, ordered, stepStart),
         center: res.center,
         anchor: res.anchor
     };
@@ -3939,6 +3942,69 @@ function expandLoop(prep, res, params, exact) {
         result.start = prep.unproject(prep.data.startX, prep.data.startY);
     }
     return result;
+}
+
+// What turn directions need (see turnCues in js/loop.js), for a loop of
+// steps [edge, dir] whose step k starts at coords index stepStart[k]:
+//   junctions  [[coords index, bearing, bearing…]]: each junction the loop
+//              passes, with the compass bearings (whole degrees) of the
+//              other roads leaving it, which a runner could take by mistake
+//              (not fence hops, connectors or railroad tracks)
+//   roads      [[first coords index, name, highway]]: the road of each
+//              stretch (names from the network's roads where it has them,
+//              else null: see nameLoopRoads in js/roadtiles.js)
+function loopTurns(prep, ordered, stepStart) {
+    const { source, oFrom, oTo } = prep;
+    // (Each node's roads, as an index built once per network: by node,
+    // the edges at it, as edge * 2 + 1 at its last point.)
+    if (!prep.incident) {
+        const N = prep.stats.nodes;
+        const start = new Int32Array(N + 1);
+        for (let e = 0; e < source.length; e++) {
+            start[oFrom[e] + 1]++;
+            start[oTo[e] + 1]++;
+        }
+        for (let v = 0; v < N; v++) start[v + 1] += start[v];
+        const fill = start.slice(0, N), list = new Int32Array(start[N]);
+        for (let e = 0; e < source.length; e++) {
+            list[fill[oFrom[e]]++] = 2 * e;
+            list[fill[oTo[e]]++] = 2 * e + 1;
+        }
+        prep.incident = { start, list };
+    }
+    const { start, list } = prep.incident;
+    const n = ordered.length;
+    const junctions = [], roads = [];
+    for (let k = 0; k < n; k++) {
+        const [e, dir] = ordered[k];
+        const v = dir === 1 ? oFrom[e] : oTo[e];
+        const inE = ordered[(k + n - 1) % n][0];
+        const junction = [stepStart[k]];
+        for (let j = start[v]; j < start[v + 1]; j++) {
+            const f = list[j] >> 1;
+            const h = source[f].highway;
+            if (f === e || f === inE || h === "hop" || h === "connector" || h === "railway") continue;
+            junction.push(edgeBearing(source[f], (list[j] & 1) === 1));
+        }
+        junctions.push(junction);
+        roads.push([stepStart[k], source[e].name || null, source[e].highway || null]);
+    }
+    return { junctions, roads };
+}
+
+// Compass bearing (whole degrees) of an edge leaving one of its ends (the
+// first point, or with fromEnd the last), over its first 20 m or so.
+function edgeBearing(edge, fromEnd) {
+    const p = edge.pts, m = p.length / 2;
+    const lat = (i) => p[2 * (fromEnd ? m - 1 - i : i)], lng = (i) => p[2 * (fromEnd ? m - 1 - i : i) + 1];
+    const cos = Math.cos(lat(0) * DEG);
+    let dx = 0, dy = 0;
+    for (let i = 1; i < m; i++) {
+        dx = (lng(i) - lng(0)) * cos;
+        dy = lat(i) - lat(0);
+        if ((dx * dx + dy * dy) * (DEG * EARTH_RADIUS_M) ** 2 >= 400) break;
+    }
+    return Math.round((Math.atan2(dx, dy) / DEG + 360) % 360);
 }
 
 if (typeof module !== "undefined") {

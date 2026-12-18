@@ -90,6 +90,9 @@ const ui = {
     reverseButton: $("reverseButton"),
     elevationSummary: $("elevationSummary"),
     elevationChart: $("elevationChart"),
+    turnsSection: $("turnsSection"),
+    turnsCount: $("turnsCount"),
+    turnList: $("turnList"),
     saveRouteButton: $("saveRouteButton"),
     exportKmlButton: $("exportKmlButton"),
     exportGpxButton: $("exportGpxButton"),
@@ -1006,6 +1009,12 @@ async function findLoops() {
             if (route) route.searching = false;
             if (err.name === "AbortError") {
                 stopped = true;
+                // (The loop kept gets its roads named for the turn
+                // directions, as a finished search's does.)
+                if (route) {
+                    const kept = route;
+                    nameLoopRoads(kept).then(() => { if (kept.id === state.activeRouteId) renderRouteDetail(); }).catch(() => {});
+                }
                 break;
             }
             console.error("[Search] Failed:", err);
@@ -1112,7 +1121,9 @@ function showLoop(route, loop, job, final = false) {
         feasible: loop.repeats === 0 && missedLimits(loop, job).length === 0,
         climbM: loop.climbM || 0,
         targetM2: job.target ? job.target.areaSqKm * 1e6 : null,
-        flags: loop.flags || []
+        flags: loop.flags || [],
+        // (For turn directions: on the final loop.)
+        turns: loop.turns || null
     });
     // Start where the loop passes closest to the pin.
     if (job.kind === "start") route.startOffsetM = nearestOffset(route, job.start.latlng);
@@ -1334,6 +1345,38 @@ function renderRouteDetail() {
     ui.routeNote.textContent = route.note || "";
     ui.routeNote.hidden = !route.note;
     renderElevation(route);
+    renderTurns(route);
+}
+
+// The turn directions from the chosen start (see turnCues), after which way
+// to set off; pointing at one marks it on the map, choosing it also moves
+// the map there.
+function renderTurns(route) {
+    const cues = turnCues(route);
+    const setOff = startDirection(route);
+    ui.turnsSection.hidden = !setOff;
+    ui.turnsCount.textContent = cues.length;
+    const first = setOff ? [{ travelledM: 0, latlng: pointAtOffset(route, route.startOffsetM), text: setOff, start: true }] : [];
+    ui.turnList.replaceChildren(...first.concat(cues).map(cue => {
+        const item = document.createElement("li");
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "turn-row";
+        const at = document.createElement("span");
+        at.className = "turn-at";
+        at.textContent = cue.start ? "Start" : formatDistance(cue.travelledM, cue.travelledM < 16093 ? 2 : 1);
+        const text = document.createElement("span");
+        text.textContent = cue.text;
+        row.append(at, text);
+        row.addEventListener("pointerenter", () => showHoverMarker(cue.latlng));
+        row.addEventListener("pointerleave", hideHoverMarker);
+        row.addEventListener("click", () => {
+            showHoverMarker(cue.latlng);
+            map.panTo(cue.latlng);
+        });
+        item.append(row);
+        return item;
+    }));
 }
 
 // --------------------------------------------------------------------------
@@ -1625,6 +1668,7 @@ function openSaved(record) {
             feasible: true,
             warning: flagWarning(record.flags || []),
             flags: record.flags || [],
+            turns: record.turns || null,
             startOffsetM: record.startOffsetM || 0,
             reversed: Boolean(record.reversed)
         });

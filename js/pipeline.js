@@ -33,8 +33,20 @@
 //   roads      road options: { noMotorways, hops, railways, preferSmall, preferFlat,
 //              climbCost } (see roadTypesFor and solverParams)
 // options: { signal, onStatus(text, fraction), onLoop(loop, final), onNetwork(network) }
-// Resolves with the final loop: { coords, lengthM, areaM2, iq, coverage, feasible, score, chunked }.
+// Resolves with the final loop: { coords, lengthM, areaM2, iq, coverage, feasible, score, chunked, turns },
+// its roads named for turn directions (see nameLoopRoads).
 async function searchLoop(job, options) {
+    const loop = await findLoop(job, options);
+    try {
+        await nameLoopRoads(loop, options.signal);
+    } catch (err) {
+        if (err.name === "AbortError") throw err;
+        console.warn("[Search] Couldn't name the loop's roads:", err);
+    }
+    return loop;
+}
+
+async function findLoop(job, options) {
     if (job.objective.mode === "start") return searchStart(job, options);
     if (job.objective.mode !== "area" || !job.target) return searchRegion(job, options);
 

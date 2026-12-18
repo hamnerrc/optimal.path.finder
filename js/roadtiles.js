@@ -281,7 +281,8 @@ function tilesAlongCorridor(region, z) {
 // coarser ones skip what they may not cross.)
 function tileContents(buffer, z, tx, ty) {
     const hops = z === CONFIG.roadTiles.zoom;
-    const layers = decodeTileLayers(buffer, hops ? ["transportation", "waterway", "water"] : ["transportation"], hops ? ["water"] : []);
+    const layers = decodeTileLayers(buffer, hops ? ["transportation", "waterway", "water"] : ["transportation"], hops ? ["water"] : [],
+        { waterway: ["brunnel"], water: ["brunnel"] });
     const ox = tx * TILE_EXTENT, oy = ty * TILE_EXTENT;
     const clipped = (layer, line) => clipLine(line, TILE_EXTENT / layer.extent, 0, TILE_EXTENT).map(pts => {
         for (let i = 0; i < pts.length; i += 2) {
@@ -321,6 +322,169 @@ function tileContents(buffer, z, tx, ty) {
         }
     }
     return { lines, barriers };
+}
+
+// Street names: a function (ax, ay, bx, by, sidewalk) giving a road's
+// segment (in the tile's own units, unitM meters each) the name of the name
+// line running along its middle, within 3 m and in the same direction, or
+// null. (OpenMapTiles keeps names in their own layer, transportation_name,
+// on lines that follow the roads. A numbered road without a name gets its
+// number, e.g. "US 40".) An unnamed path with sidewalk set (a footway or
+// cycleway) takes the name of a street running beside it within 20 m:
+// sidewalks are mostly mapped on their own, without the street's name.
+function roadNamer(layer, unitM) {
+    const near = 3 / unitM, wide = 20 / unitM;
+    // (Cells over the tile and its buffer; lines further out count as in
+    // the edge cells.)
+    const CELL = 64, OFF = 256, SIDE = Math.ceil((layer.extent + 2 * OFF) / CELL);
+    const cellX = (x) => Math.max(0, Math.min(SIDE - 1, Math.floor((x + OFF) / CELL)));
+    const cellY = (y) => Math.max(0, Math.min(SIDE - 1, Math.floor((y + OFF) / CELL)));
+    // Segments of named lines in flat arrays.
+    const names = [], streetOf = [];
+    let count = 0;
+    for (const { props, lines } of layer.features) {
+        if (!props.name && !props.ref) continue;
+        for (const line of lines) count += line.length / 2 - 1;
+    }
+    if (count === 0) return () => null;
+    const segs = new Float64Array(4 * count), nameOf = new Int32Array(count);
+    let n = 0;
+    for (const { props, lines } of layer.features) {
+        const name = props.name || (props.ref ? `${props.network === "us-highway" ? "US " : props.network === "us-interstate" ? "I-" : ""}${props.ref}` : null);
+        if (!name) continue;
+        names.push(name);
+        streetOf.push(!["path", "track", "motorway", "rail", "transit", "ferry"].includes(props.class));
+        for (const line of lines) {
+            for (let i = 2; i < line.length; i += 2) {
+                segs[4 * n] = line[i - 2];
+                segs[4 * n + 1] = line[i - 1];
+                segs[4 * n + 2] = line[i];
+                segs[4 * n + 3] = line[i + 1];
+                nameOf[n++] = names.length - 1;
+            }
+        }
+    }
+    // Two grids of cells listing the segments within reach: 3 m for any
+    // road, and 20 m (only streets) for sidewalks. Built in two passes,
+    // counting then filling. (Typed arrays: a tile's worth of small arrays
+    // adds up over a big search's thousands of tiles.)
+    const grid = (grow, streetsOnly) => {
+        const start = new Int32Array(SIDE * SIDE + 1);
+        const each = (fn) => {
+            for (let s = 0; s < count; s++) {
+                if (streetsOnly && !streetOf[nameOf[s]]) continue;
+                const ax = segs[4 * s], ay = segs[4 * s + 1], bx = segs[4 * s + 2], by = segs[4 * s + 3];
+                const x0 = cellX(Math.min(ax, bx) - grow), x1 = cellX(Math.max(ax, bx) + grow);
+                const y0 = cellY(Math.min(ay, by) - grow), y1 = cellY(Math.max(ay, by) + grow);
+                for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) fn(cx * SIDE + cy, s);
+            }
+        };
+        each((c) => { start[c + 1]++; });
+        for (let c = 0; c < SIDE * SIDE; c++) start[c + 1] += start[c];
+        const fill = start.slice(0, SIDE * SIDE), list = new Int32Array(start[SIDE * SIDE]);
+        each((c, s) => { list[fill[c]++] = s; });
+        return { start, list };
+    };
+    const close = grid(near, false);
+    let beside = null;   // (Built when first needed.)
+
+    // The nearest segment of a grid's cell at the middle of (ux, uy) from
+    // (px, py), within reach, at least minCos2 (a squared cosine) the same
+    // direction, and (inside) not just past either end; or -1.
+    const nearest = ({ start, list }, px, py, ux, uy, reach, minCos2, inside) => {
+        const u2 = ux * ux + uy * uy;
+        const c = cellX(px) * SIDE + cellY(py);
+        let best = -1, bestD2 = reach * reach;
+        for (let k = start[c]; k < start[c + 1]; k++) {
+            const s = list[k];
+            const ax = segs[4 * s], ay = segs[4 * s + 1], vx = segs[4 * s + 2] - ax, vy = segs[4 * s + 3] - ay;
+            const v2 = vx * vx + vy * vy;
+            if (v2 === 0) continue;
+            const t0 = ((px - ax) * vx + (py - ay) * vy) / v2;
+            if (inside && (t0 <= 0 || t0 >= 1)) continue;
+            const t = Math.max(0, Math.min(1, t0));
+            const dx = ax + t * vx - px, dy = ay + t * vy - py;
+            const d2 = dx * dx + dy * dy;
+            if (d2 >= bestD2) continue;
+            const dot = ux * vx + uy * vy;
+            if (dot * dot < minCos2 * u2 * v2) continue;
+            best = s;
+            bestD2 = d2;
+        }
+        return best;
+    };
+    return (ax, ay, bx, by, sidewalk) => {
+        const ux = bx - ax, uy = by - ay;
+        if (ux === 0 && uy === 0) return null;
+        const px = ax + ux / 2, py = ay + uy / 2;
+        // (Same direction, either way round: within about 18 degrees, or
+        // 10 for a street beside a sidewalk.)
+        let s = nearest(close, px, py, ux, uy, near, 0.9025, false);
+        if (s < 0 && sidewalk) {
+            if (!beside) beside = grid(wide, true);
+            s = nearest(beside, px, py, ux, uy, wide, 0.970225, true);
+        }
+        return s >= 0 ? names[nameOf[s]] : null;
+    };
+}
+
+// Names the roads of a loop (loop.turns.roads, see loopTurns in
+// js/solver.js) for turn directions, from the name layer of the
+// full-detail tiles it passes, fetched again (the browser has them
+// cached): each stretch of road takes the name found along its longest
+// segments (see roadNamer). Not for loops over NAME_MAX_TILES tiles (a
+// country's worth of turns is no use on a run). Stretches of the same name
+// and type are then joined.
+const NAME_MAX_TILES = 300;
+const SIDEWALK_TYPES = new Set(["footway", "path", "cycleway", "pedestrian"]);
+
+async function nameLoopRoads(loop, signal) {
+    const roads = loop.turns?.roads;
+    if (!roads || roads.length === 0 || roads.every(road => road[1])) return;
+    const z = CONFIG.roadTiles.zoom, n = 2 ** z, coords = loop.coords;
+    // For each unnamed stretch, its three longest segments, in tile units.
+    const samples = roads.map((road, k) => {
+        if (road[1]) return [];
+        const end = k + 1 < roads.length ? roads[k + 1][0] : coords.length - 1;
+        const segs = [];
+        for (let i = road[0]; i < end; i++) {
+            const ax = lngToTileX(coords[i][1], n), ay = latToTileY(coords[i][0], n);
+            const bx = lngToTileX(coords[i + 1][1], n), by = latToTileY(coords[i + 1][0], n);
+            segs.push({ ax, ay, bx, by, len: (bx - ax) ** 2 + (by - ay) ** 2, tile: `${Math.floor((ax + bx) / 2)}/${Math.floor((ay + by) / 2)}` });
+        }
+        return segs.sort((a, b) => b.len - a.len).slice(0, 3);
+    });
+    const keys = [...new Set(samples.flat().map(s => s.tile))];
+    if (keys.length > NAME_MAX_TILES) return;
+    const template = await tileTemplate(signal);
+    const namers = new Map();
+    await forEachLimited(keys, CONFIG.roadTiles.concurrency, async (key) => {
+        const [x, y] = key.split("/").map(Number);
+        const buffer = await fetchTile(template.replace("{z}", z).replace("{x}", ((x % n) + n) % n).replace("{y}", y), signal);
+        const layer = decodeTileLayers(buffer, ["transportation_name"], [], { transportation_name: ["name", "ref", "network", "class"] }).transportation_name;
+        const unitM = 40075016.7 * Math.cos(tileYToLat(y + 0.5, n) * DEG) / n / layer.extent;
+        namers.set(key, { x, y, extent: layer.extent, nameOf: roadNamer(layer, unitM) });
+    });
+    roads.forEach((road, k) => {
+        for (const s of samples[k]) {
+            const { x, y, extent, nameOf } = namers.get(s.tile);
+            const name = nameOf((s.ax - x) * extent, (s.ay - y) * extent, (s.bx - x) * extent, (s.by - y) * extent, SIDEWALK_TYPES.has(road[2]));
+            if (name) {
+                road[1] = name;
+                break;
+            }
+        }
+    });
+    // (An unnamed piece under 50 m between two of the same street, e.g. a
+    // sidewalk across a driveway, is that street.)
+    for (let k = 1; k + 1 < roads.length; k++) {
+        const [i, name, highway] = roads[k], prev = roads[k - 1], next = roads[k + 1];
+        if (name || !prev[1] || prev[1] !== next[1] || prev[2] !== highway || next[2] !== highway) continue;
+        let length = 0;
+        for (let j = i; j < next[0]; j++) length += haversine(coords[j][0], coords[j][1], coords[j + 1][0], coords[j + 1][1]);
+        if (length < 50) roads[k][1] = prev[1];
+    }
+    loop.turns.roads = roads.filter((road, k) => k === 0 || road[1] !== roads[k - 1][1] || road[2] !== roads[k - 1][2]);
 }
 
 // Marked private or no entry on foot (OpenMapTiles' access "no" stands
@@ -880,5 +1044,5 @@ function linesToWays(lines, z) {
 }
 
 if (typeof module !== "undefined") {
-    module.exports = { fetchRoadsFromTiles, tileContents, hopLines, nodeLines, linesToWays, clipLine, tilesCovering, roadTileZoom };
+    module.exports = { fetchRoadsFromTiles, tileContents, hopLines, nodeLines, linesToWays, clipLine, tilesCovering, roadTileZoom, nameLoopRoads };
 }

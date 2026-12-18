@@ -44,8 +44,10 @@ elevation profile. There is no time limit: the search runs until it stops
 finding better loops. The best loop so far is drawn live while the search
 runs; Stop keeps it, and it can be exported at any time. Drag the green
 flag to choose where on the loop you start, or reverse the direction; the
-profile follows. Loops can be saved in the browser and exported as KML (Google
-Earth, Google My Maps) or GPX (Garmin, Strava). Pressing "Find loops" again
+profile and the turn-by-turn list follow. Loops can be saved in the browser
+and exported as KML (Google Earth, Google My Maps) or GPX (Garmin, Strava);
+the GPX file has a waypoint at each turn, which Garmin Connect turns into
+course points that the watch announces. Pressing "Find loops" again
 only recomputes start points whose pin or length changed. Road tiles are
 kept in memory, so removing a start point only hides its roads, and a new
 start point nearby loads instantly. Tiles start downloading as soon as a
@@ -101,7 +103,7 @@ js/solver.js          Graph pruning, the angular sweep and block polish (see bel
 js/solver-worker.js   Runs one search in a Web Worker
 js/solve.js           Runs parallel searches in workers until they settle
 js/pipeline.js        Roads → network → solver; staged search for big areas
-js/loop.js            Distances along a loop, start point, direction
+js/loop.js            Distances along a loop, start point, direction, turn directions
 js/elevation.js       Elevation samples and profile (terrain tiles, Open-Meteo fallback)
 js/export.js          KML and GPX export
 js/map.js             Leaflet map, icons, drawing of shapes, roads and loops
@@ -129,6 +131,17 @@ tiles, so their ends can be a metre or two apart. In Lawrence, KS the result
 matches Overpass to within about 3% of road length and junction count.
 Tiles are assembled in a fixed order, so the same search always gets the
 same network.
+
+Street names, for turn directions, are only looked up for the final loop
+(`nameLoopRoads`): the full-detail tiles it passes are fetched again (the
+browser has them cached; tile URLs are versioned) and their name layer
+(`transportation_name`, lines that follow the roads) decoded. Each stretch
+of the loop's roads takes the name of a name line running along one of its
+longest segments within 3 m, in the same direction. Sidewalks and side
+paths, mostly mapped on their own without a name, take the name of a
+street running beside them within 20 m. Naming during the search instead
+cost a big search seconds and hundreds of MB, for roads that are never on
+the loop. Loops over 300 tiles (a country's worth of turns) aren't named.
 
 If the tile server can't be reached, the Overpass API is used instead.
 
@@ -221,6 +234,21 @@ same junctions that run within 15 m of each other (the carriageways of a
 divided road, or a frontage road), the costlier one (longer, or an aisle or
 drive) is the one dropped from the map, so a loop never has to go round
 a parking lot or a loop drive to get past it.
+
+**Turn directions.** For each loop, `loopTurns` (in `expandLoop`) lists
+each junction it passes with the bearings of the other roads there (which
+a runner could take by mistake), and the type of the road of each stretch
+(named after the search, see above). `turnCues` (`js/loop.js`) makes the directions from the
+chosen start in the chosen direction. Each turn is measured from the
+heading 30 m before a junction to the heading 30 m after it, so the little
+jogs of sidewalks, crossings and divided roads don't count; of turns within
+20 m only the sharpest is kept, and two within 40 m are one ("Left, then
+right onto Main Street"). A junction gets a direction where the loop turns
+by 35° or more (slight from 35°, sharp from 130°, a U-turn from 150°),
+unless it only follows its road round a bend under 60° with no other road
+going on straight; and where it keeps left or right at a fork onto another
+road. A road that only bends, with no other road at the junction, gets
+none.
 
 Area is computed exactly from the road geometry (shoelace formula). Coverage
 of the drawn shape is measured with scanlines.
@@ -327,7 +355,9 @@ line crossing itself is joined at the crossing, and the noding runs twice
 cut at a tile edge are paired across the edge, closest first and the same
 kind of road before another, up to 1.5 pixels apart (zoom 12: about 57 m;
 a road and a railroad side by side were otherwise joined the wrong way
-round, breaking the road). Tiles across the antimeridian wrap round.
+round, breaking the road). Tiles across the antimeridian wrap round: their
+roads keep going past ±180° (e.g. -180.04), so lines don't jump across
+the map, and exported files get longitudes back in -180…180.
 
 To keep memory low on such searches, road geometry is kept in flat arrays
 (not an array or object per point), coarse tiles skip the water layers

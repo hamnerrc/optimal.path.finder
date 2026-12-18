@@ -8,7 +8,7 @@ const escapeXml = (s) => String(s).replace(/[<>&'"]/g, c => ({ "<": "&lt;", ">":
 // enclosed territory is included as a separate, semi-transparent polygon.
 function routeToKml(route, name) {
     const path = orderedCoords(route);
-    const coordText = path.map(([lat, lng]) => `${lng.toFixed(6)},${lat.toFixed(6)},0`).join(" ");
+    const coordText = path.map(([lat, lng]) => `${wrapLng(lng).toFixed(6)},${lat.toFixed(6)},0`).join(" ");
     const [startLat, startLng] = path[0];
     const description = [
         `Distance: ${formatDistance(route.lengthM)}`,
@@ -36,22 +36,27 @@ function routeToKml(route, name) {
   </Placemark>
   <Placemark>
     <name>Start</name>
-    <Point><coordinates>${startLng.toFixed(6)},${startLat.toFixed(6)},0</coordinates></Point>
+    <Point><coordinates>${wrapLng(startLng).toFixed(6)},${startLat.toFixed(6)},0</coordinates></Point>
   </Placemark>
 </Document>
 </kml>
 `;
 }
 
-// A GPX track, from the chosen start in the chosen direction.
+// A GPX track, from the chosen start in the chosen direction, with a
+// waypoint at each turn (see turnCues): Garmin Connect makes those course
+// points, which the watch announces as you come to them.
 function routeToGpx(route, name) {
     const points = orderedCoords(route)
-        .map(([lat, lng]) => `      <trkpt lat="${lat.toFixed(6)}" lon="${lng.toFixed(6)}"></trkpt>`)
+        .map(([lat, lng]) => `      <trkpt lat="${lat.toFixed(6)}" lon="${wrapLng(lng).toFixed(6)}"></trkpt>`)
         .join("\n");
+    const turns = turnCues(route).map(({ latlng: [lat, lng], text, kind, travelledM }) =>
+        `  <wpt lat="${lat.toFixed(6)}" lon="${wrapLng(lng).toFixed(6)}"><name>${escapeXml(text)}</name>` +
+        `<desc>${escapeXml(`${text}, at ${formatDistance(travelledM)}`)}</desc><type>${escapeXml(kind)}</type></wpt>\n`).join("");
     return `<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="Interval Route Finder" xmlns="http://www.topografix.com/GPX/1/1">
   <metadata><name>${escapeXml(name)}</name></metadata>
-  <trk>
+${turns}  <trk>
     <name>${escapeXml(name)}</name>
     <trkseg>
 ${points}

@@ -16,26 +16,26 @@
     <!-- Scripts and styles carry the release number (?v=), so a browser never
          mixes files from two releases out of its cache: bump it with every
          change. -->
-    <link rel="stylesheet" href="css/style.css?v=16">
+    <link rel="stylesheet" href="css/style.css?v=17">
 
     <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-    <script defer src="js/config.js?v=16"></script>
-    <script defer src="js/geometry.js?v=16"></script>
-    <script defer src="js/units.js?v=16"></script>
-    <script defer src="js/storage.js?v=16"></script>
-    <script defer src="js/overpass.js?v=16"></script>
-    <script defer src="js/vectortiles.js?v=16"></script>
-    <script defer src="js/roadtiles.js?v=16"></script>
-    <script defer src="js/network.js?v=16"></script>
-    <script defer src="js/solver.js?v=16"></script>
-    <script defer src="js/solve.js?v=16"></script>
-    <script defer src="js/pipeline.js?v=16"></script>
-    <script defer src="js/loop.js?v=16"></script>
-    <script defer src="js/elevation.js?v=16"></script>
-    <script defer src="js/export.js?v=16"></script>
-    <script defer src="js/map.js?v=16"></script>
-    <script defer src="js/app.js?v=16"></script>
+    <script defer src="js/config.js?v=17"></script>
+    <script defer src="js/geometry.js?v=17"></script>
+    <script defer src="js/units.js?v=17"></script>
+    <script defer src="js/storage.js?v=17"></script>
+    <script defer src="js/overpass.js?v=17"></script>
+    <script defer src="js/vectortiles.js?v=17"></script>
+    <script defer src="js/roadtiles.js?v=17"></script>
+    <script defer src="js/network.js?v=17"></script>
+    <script defer src="js/solver.js?v=17"></script>
+    <script defer src="js/solve.js?v=17"></script>
+    <script defer src="js/pipeline.js?v=17"></script>
+    <script defer src="js/loop.js?v=17"></script>
+    <script defer src="js/elevation.js?v=17"></script>
+    <script defer src="js/export.js?v=17"></script>
+    <script defer src="js/map.js?v=17"></script>
+    <script defer src="js/app.js?v=17"></script>
 </head>
 
 <body>
@@ -283,6 +283,11 @@
                     <div id="elevationChart" class="elevation-chart"></div>
                 </figure>
 
+                <details id="turnsSection" class="collapsible" hidden>
+                    <summary>Turn by turn <span id="turnsCount" class="count"></span></summary>
+                    <ol id="turnList" class="turn-list"></ol>
+                </details>
+
                 <div class="button-row">
                     <button id="saveRouteButton" type="button" class="btn btn-secondary">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z" /></svg>
@@ -292,7 +297,7 @@
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
                         <span>KML</span>
                     </button>
-                    <button id="exportGpxButton" type="button" class="btn btn-secondary" title="Download a GPX file for Garmin, Strava and other apps">
+                    <button id="exportGpxButton" type="button" class="btn btn-secondary" title="Download a GPX file for Garmin, Strava and other apps, with the turns marked">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
                         <span>GPX</span>
                     </button>

@@ -1,13 +1,15 @@
 // ==========================================================================
 // Mapbox Vector Tile decoding (just enough for road lines and water).
-// decodeTileLayers(buffer, names, polygonLayers) returns, per layer name,
-// { extent, features: [{ props, lines: [[x, y, x, y, …], …] }] } for the
-// line features of that layer (for polygonLayers: the polygons' rings,
+// decodeTileLayers(buffer, names, polygonLayers, keys) returns, per layer
+// name, { extent, features: [{ props, lines: [[x, y, x, y, …], …] }] } for
+// the line features of that layer (for polygonLayers: the polygons' rings,
 // closed), in tile coordinates (0…extent). Other layers are skipped
-// without decoding.
+// without decoding. keys: { layer: [key…] } to keep only those properties
+// of a layer's features (the others' values aren't even decoded: a name
+// layer carries each name in several languages).
 // ==========================================================================
 
-function decodeTileLayers(buffer, names, polygonLayers = []) {
+function decodeTileLayers(buffer, names, polygonLayers = [], keys = {}) {
     const bytes = new Uint8Array(buffer);
     const reader = new PbfReader(bytes, 0, bytes.length);
     const out = {};
@@ -16,7 +18,7 @@ function decodeTileLayers(buffer, names, polygonLayers = []) {
         const tag = reader.varint();
         if (tag >> 3 === 3 && (tag & 7) === 2) {
             const len = reader.varint();
-            const layer = decodeLayer(bytes, reader.pos, reader.pos + len, names, polygonLayers);
+            const layer = decodeLayer(bytes, reader.pos, reader.pos + len, names, polygonLayers, keys);
             reader.pos += len;
             if (layer) out[layer.name] = layer;
         } else {
@@ -28,9 +30,9 @@ function decodeTileLayers(buffer, names, polygonLayers = []) {
 
 const decodeTileLayer = (buffer, layerName) => decodeTileLayers(buffer, [layerName])[layerName];
 
-function decodeLayer(bytes, start, end, wanted, polygonLayers) {
+function decodeLayer(bytes, start, end, wanted, polygonLayers, keysWanted) {
     const reader = new PbfReader(bytes, start, end);
-    const keys = [], values = [], rawFeatures = [];
+    const keys = [], valueAt = [], rawFeatures = [];
     let name = null, extent = 4096;
     while (reader.more()) {
         const tag = reader.varint();
@@ -46,7 +48,7 @@ function decodeLayer(bytes, start, end, wanted, polygonLayers) {
             keys.push(reader.string());
         } else if (field === 4) {
             const len = reader.varint();
-            values.push(decodeValue(bytes, reader.pos, reader.pos + len));
+            valueAt.push(reader.pos, reader.pos + len);
             reader.pos += len;
         } else if (field === 5) {
             extent = reader.varint();
@@ -57,6 +59,11 @@ function decodeLayer(bytes, start, end, wanted, polygonLayers) {
     if (!wanted.includes(name)) return null;
 
     const polygons = polygonLayers.includes(name);
+    const only = keysWanted[name] || null;
+    const keep = keys.map(key => !only || only.includes(key));
+    // (Values decoded when first used.)
+    const values = [];
+    const value = (i) => values[i] !== undefined ? values[i] : (values[i] = decodeValue(bytes, valueAt[2 * i], valueAt[2 * i + 1]));
     const features = [];
     for (const [fStart, fEnd] of rawFeatures) {
         const r = new PbfReader(bytes, fStart, fEnd);
@@ -71,7 +78,7 @@ function decodeLayer(bytes, start, end, wanted, polygonLayers) {
         }
         if (type !== (polygons ? 3 : 2) || !geometry) continue;
         const props = {};
-        if (tags) for (let i = 0; i + 1 < tags.length; i += 2) props[keys[tags[i]]] = values[tags[i + 1]];
+        if (tags) for (let i = 0; i + 1 < tags.length; i += 2) if (keep[tags[i]]) props[keys[tags[i]]] = value(tags[i + 1]);
         features.push({ props, lines: decodeLines(geometry) });
     }
     return { name, extent, features };

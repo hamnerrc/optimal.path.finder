@@ -138,7 +138,8 @@ async function addRoadClimb(network, signal) {
     const tilesAt = (z, each) => {
         const n = 2 ** z, numbers = new Set();
         each((lat, lng) => numbers.add(Math.floor(lngToTileX(lng, n)) * n + Math.floor(latToTileY(lat, n))));
-        return [...numbers].map(k => `${z}/${Math.floor(k / n)}/${k % n}`);
+        // (x is negative across the antimeridian: y is the remainder up.)
+        return [...numbers].map(k => `${z}/${Math.floor(k / n)}/${((k % n) + n) % n}`);
     };
     let z = searchMaxZoom;
     while (z > 1 && tilesAt(z, fn => nodes.forEach(p => fn(p.lat, p.lng))).length > searchMaxTiles) z--;
@@ -207,7 +208,7 @@ async function openMeteoHeights(points, signal) {
     for (let i = 0; i < sampled.length; i += batchSize) {
         const batch = sampled.slice(i, i + batchSize);
         const query = `latitude=${batch.map(p => p[0].toFixed(5)).join(",")}` +
-            `&longitude=${batch.map(p => p[1].toFixed(5)).join(",")}`;
+            `&longitude=${batch.map(p => wrapLng(p[1]).toFixed(5)).join(",")}`;
         const data = await fetchWithRetry(`${url}?${query}`, signal);
         if (!Array.isArray(data.elevation)) throw new Error("Unexpected elevation response");
         data.elevation.forEach((h, k) => { coarse[i + k] = h; });

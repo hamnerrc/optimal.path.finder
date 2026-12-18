@@ -99,6 +99,132 @@ function bearing([lat1, lng1], [lat2, lng2]) {
     return (Math.atan2(y, x) / DEG + 360) % 360;
 }
 
+// Angle from one compass bearing to another, -180…180 (positive: right).
+const turnAngle = (from, to) => ((to - from) % 360 + 540) % 360 - 180;
+
+const PATH_TYPES = new Set(["footway", "path", "cycleway", "bridleway", "pedestrian", "steps", "track"]);
+
+// Where the roads are along the loop as it will be run (see route.turns):
+// roadAt(travelled) gives the road there, [index, name, highway];
+// namedRoad(travelled, ±1) the first named one within 40 m going on (or
+// back), else the road 20 m on.
+function loopRoads(route) {
+    const { cum } = route;
+    const roads = route.turns.roads;
+    const length = loopLength(route);
+    const start = wrapOffset(route, route.startOffsetM);
+    const ahead = route.reversed ? -1 : 1;
+    const travelledAt = (offset) => wrapOffset(route, ahead * (offset - start));
+    const pointAt = (travelled) => pointAtOffset(route, offsetFromStart(route, travelled));
+    const roadAt = (travelled) => {
+        const offset = offsetFromStart(route, travelled);
+        let seg = segmentAt(cum, offset);
+        // (Running backwards, a point exactly on a vertex is on the
+        // segment before it.)
+        if (ahead === -1 && cum[seg] === offset) seg = seg === 0 ? cum.length - 2 : seg - 1;
+        let lo = 0, hi = roads.length - 1;
+        while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1;
+            if (roads[mid][0] <= seg) lo = mid;
+            else hi = mid - 1;
+        }
+        return roads[lo];
+    };
+    const namedRoad = (travelled, step) => {
+        for (let d = 5; d <= 40; d += 5) {
+            const road = roadAt(Math.min(length, Math.max(0, travelled + step * d)));
+            if (road[1]) return road;
+        }
+        return roadAt(Math.min(length, Math.max(0, travelled + step * 20)));
+    };
+    return { roadAt, namedRoad, pointAt, travelledAt, length };
+}
+
+const COMPASS = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"];
+
+// Which way to set off: "Head north on Main Street", or null without the
+// search's road data.
+function startDirection(route) {
+    if (!route.turns || !route.turns.roads.length) return null;
+    const { namedRoad, pointAt, length } = loopRoads(route);
+    const heading = bearing(pointAt(0), pointAt(Math.min(30, length / 4)));
+    const road = namedRoad(0, 1);
+    return `Head ${COMPASS[Math.round(heading / 45) % 8]}${road[1] ? ` on ${road[1]}` : ""}`;
+}
+
+// Turn directions for the loop as it will be run, from the chosen start in
+// the chosen direction: [{ travelledM, latlng, text, kind }], from what the
+// search found at each junction (route.turns, see loopTurns in
+// js/solver.js). Each turn is measured from the heading 30 m before a
+// junction to the heading 30 m after it, so the little jogs of sidewalks,
+// crossings and divided roads don't count, and of turns within 20 m only
+// the sharpest is kept. A junction gets a direction where the loop:
+//   turns (kind "left", "right", "slight left/right", "sharp left/right",
+//   "u-turn"), unless it only follows its road round a gentle bend with no
+//   other road going on straight;
+//   keeps left or right at a fork onto another road ("keep left/right").
+// Two directions within 40 m are one ("Left, then right onto Main Street").
+function turnCues(route) {
+    const turns = route.turns;
+    if (!turns || !turns.junctions.length) return [];
+    const { namedRoad, pointAt, travelledAt, length } = loopRoads(route);
+    const { cum } = route;
+    const W = 30;
+    const found = [];
+    for (const [i, ...others] of turns.junctions) {
+        const t = travelledAt(cum[i]);
+        if (t < W || length - t < W) continue;
+        const here = pointAt(t);
+        const headingIn = bearing(pointAt(t - W), here);
+        const turn = turnAngle(headingIn, bearing(here, pointAt(t + W)));
+        const dev = Math.abs(turn);
+        // The other road nearest to straight on (bearings from the junction).
+        let rival = 180;
+        for (const b of others) {
+            const a = turnAngle(headingIn, b);
+            if (Math.abs(a) < Math.abs(rival)) rival = a;
+        }
+        if (dev < 150 && others.length === 0) continue;
+        if (dev < 35 && Math.abs(rival) >= 35) continue;
+        found.push({ t, here, turn, dev, rival });
+    }
+    found.sort((a, b) => a.t - b.t);
+    // Of turns within 20 m, the sharpest.
+    const kept = found.filter(f => !found.some(g => g !== f && Math.abs(g.t - f.t) < 20 &&
+        (g.dev > f.dev || (g.dev === f.dev && g.t < f.t))));
+
+    const cues = [];
+    for (const { t, here, turn, dev, rival } of kept) {
+        const before = namedRoad(t, -1), after = namedRoad(t, 1);
+        const sameRoad = before[1] !== null && before[1] === after[1];
+        const side = turn > 0 ? "right" : "left";
+        let kind;
+        if (dev >= 150) kind = "u-turn";
+        else if (dev < 35) {
+            // A fork: only onto another road.
+            if (sameRoad) continue;
+            kind = turn < rival ? "keep left" : "keep right";
+        } else if (dev < 60) {
+            if (sameRoad && Math.abs(rival) >= dev + 30) continue;   // (The road bends.)
+            kind = `slight ${side}`;
+        } else {
+            kind = dev >= 130 ? `sharp ${side}` : side;
+        }
+        const label = kind === "u-turn" ? "U-turn" : kind[0].toUpperCase() + kind.slice(1);
+        const onto = after[1] ? (sameRoad ? ` on ${after[1]}` : ` onto ${after[1]}`)
+            : PATH_TYPES.has(after[2]) && !PATH_TYPES.has(before[2]) ? " onto the path" : "";
+        const cue = { travelledM: t, latlng: here, kind, label, text: label + onto };
+        const prev = cues[cues.length - 1];
+        if (prev && t - prev.travelledM < 40 && !prev.joined) {
+            prev.text = `${prev.label}, then ${cue.text[0].toLowerCase()}${cue.text.slice(1)}`;
+            prev.joined = true;
+        } else {
+            cues.push(cue);
+        }
+    }
+    return cues.map(({ travelledM, latlng, text, kind }) => ({ travelledM, latlng, text, kind }));
+}
+
 // Direction-of-travel markers: [{ latlng, bearing }] spaced along the loop.
 function directionMarkers(route, count) {
     const length = loopLength(route);
