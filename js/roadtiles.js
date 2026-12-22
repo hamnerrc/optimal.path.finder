@@ -429,7 +429,7 @@ function roadNamer(layer, unitM) {
 }
 
 // Names the roads of a loop (loop.turns.roads, see loopTurns in
-// js/solver.js) for turn directions, from the name layer of the
+// js/solver/result.js) for turn directions, from the name layer of the
 // full-detail tiles it passes, fetched again (the browser has them
 // cached): each stretch of road takes the name found along its longest
 // segments (see roadNamer). Not for loops over NAME_MAX_TILES tiles (a

@@ -4,7 +4,9 @@
 // improved, otherwise null; `index` the sweep's number in the shared
 // sequence) until told { type: "stop" } or given another run.
 // (With the page's release number, see index.html.)
-importScripts(...["geometry.js", "solver.js"].map(f => f + self.location.search));
+// (The same solver files as index.html, in the same order.)
+importScripts(...["geometry.js", ...["settings", "graph", "faces", "paths", "score", "sweep", "polish", "search", "loops",
+    "tracker", "result"].map(name => `solver/${name}.js`)].map(f => f + self.location.search));
 
 const SLICE_MS = 50;
 let current = 0;

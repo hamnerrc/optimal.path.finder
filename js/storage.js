@@ -47,7 +47,7 @@ function serializeRoute(route, name) {
         startOffsetM: route.startOffsetM,
         reversed: route.reversed,
         flags: route.flags || [],
-        // (Turn directions: see loopTurns in js/solver.js.)
+        // (Turn directions: see loopTurns in js/solver/result.js.)
         turns: route.turns || null,
         // Kept so reopening the loop doesn't need the elevation service.
         elevation: typeof route.elevation === "object" && route.elevation

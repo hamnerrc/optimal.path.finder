@@ -18,7 +18,7 @@
 // the search repeated.
 //
 // There's no time limit: every search runs until it stops finding better
-// loops (see SearchTracker in js/solver.js). The best loop so far is
+// loops (see SearchTracker in js/solver/tracker.js). The best loop so far is
 // reported through onLoop() as the search goes, so it can be shown,
 // exported or kept if the search is stopped.
 // ==========================================================================
@@ -27,7 +27,7 @@
 //   objective  { mode: "start", start: {lat,lng}, maxLengthM, …limits }
 //            | { mode: "area", target: [{lat,lng}], coverage, maxCoverage?, maxLengthM?, …limits }
 //              limits (all optional): minLengthM, minAreaM2, maxAreaM2,
-//              minClimbM, maxClimbM (see limitMisses in js/solver.js)
+//              minClimbM, maxClimbM (see limitMisses in js/solver/score.js)
 //   region     full-detail road region
 //   target     area mode: the area's region (for wider margins)
 //   roads      road options: { noMotorways, hops, railways, preferSmall, preferFlat,

@@ -30,7 +30,7 @@ the share of the area to surround, then the least climb, and only then the
 goal (most area, or roundest). A loop that misses a limit says which; one
 held back from its coverage target by a distance, climb or area limit
 says so in a note (that's expected). In the solver each loop gets a rank,
-the most important limit it misses (`limitMisses` in `js/solver.js`), and a
+the most important limit it misses (`limitMisses` in `js/solver/score.js`), and a
 lower rank always beats a better score, and at the same rank, missing by
 less does; misses also shrink the score steeply so the search heads toward
 meeting them. Climb limits are
@@ -99,7 +99,18 @@ js/vectortiles.js     Decodes Mapbox vector tiles (road and water layers)
 js/roadtiles.js       Loads roads from OpenFreeMap vector tiles, rebuilds junctions, fence hops
 js/overpass.js        Downloads roads from the Overpass API (fallback if tiles fail)
 js/network.js         Turns OSM ways into a routing graph
-js/solver.js          Graph pruning, the angular sweep and block polish (see below)
+js/solver/            The loop search (see below), loaded in this order:
+  settings.js         Overview of the method, and every number that tunes it (SOLVER)
+  graph.js            Road network → pruned graph in typed arrays (prepareGraph)
+  faces.js            The blocks between roads, crossings, coverage per block
+  paths.js            Shortest paths, heap, nearest junction
+  score.js            Coverage meter, score and limits (scoreLoop, limitMisses)
+  sweep.js            The angular sweep (sweepLoop)
+  polish.js           Block-by-block polish (FacePolish)
+  search.js           One search: which centres, when to polish (SweepSearch)
+  loops.js            Untangling, tracing and measuring loops
+  tracker.js          When a search is done (SearchTracker), comparing results
+  result.js           Result → road geometry, warnings, turns (expandLoop)
 js/solver-worker.js   Runs one search in a Web Worker
 js/solve.js           Runs parallel searches in workers until they settle
 js/pipeline.js        Roads → network → solver; staged search for big areas
@@ -110,7 +121,16 @@ js/map.js             Leaflet map, icons, drawing of shapes, roads and loops
 js/app.js             App state, panel UI, map interaction, search, toasts
 ```
 
-The scripts are plain (non-module) files loaded in order.
+tests/                Tests on small made-up towns, no browser or network
+
+The scripts are plain (non-module) files loaded in order. A new solver file
+goes in both `index.html` and `js/solver-worker.js`.
+
+## Tests
+
+```sh
+npm test    # Node 20 or later, a few seconds, nothing to install
+```
 
 ## Where the roads come from
 
@@ -147,7 +167,7 @@ If the tile server can't be reached, the Overpass API is used instead.
 
 ## How the loop search works
 
-`js/solver.js`:
+`js/solver/`:
 
 1. `prepareGraph()` (main thread) keeps the largest connected piece of the
    road network and prunes it to the part a ring can use: dead-end streets,

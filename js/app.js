@@ -1207,7 +1207,7 @@ function routeWarning(route, result, job) {
 }
 
 // The limits a loop misses, most important first (as the search ranks
-// them, see limitMisses in js/solver.js), as sentences. Measured on the
+// them, see limitMisses in js/solver/score.js), as sentences. Measured on the
 // final loop, with a little slack for rounding; the climb is the search's
 // estimate. Falling short of the coverage because a more important limit
 // holds the loop back is not a miss (see limitedCoverageNote).

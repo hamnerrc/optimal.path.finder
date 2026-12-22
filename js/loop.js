@@ -155,7 +155,7 @@ function startDirection(route) {
 // Turn directions for the loop as it will be run, from the chosen start in
 // the chosen direction: [{ travelledM, latlng, text, kind }], from what the
 // search found at each junction (route.turns, see loopTurns in
-// js/solver.js). Each turn is measured from the heading 30 m before a
+// js/solver/result.js). Each turn is measured from the heading 30 m before a
 // junction to the heading 30 m after it, so the little jogs of sidewalks,
 // crossings and divided roads don't count, and of turns within 20 m only
 // the sharpest is kept. A junction gets a direction where the loop:
